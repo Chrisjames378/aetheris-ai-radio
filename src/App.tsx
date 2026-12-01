@@ -7,12 +7,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { synthEngine } from './audio/HybridSynthEngine';
 import { CollectiveView } from './components/CollectiveView';
+import { ListenerProfileView } from './components/ListenerProfileView';
 import { LiveBroadcastView } from './components/LiveBroadcastView';
 import { MoodReactiveBackgroundCanvas } from './components/MoodReactiveBackgroundCanvas';
 import { SuperintendentView } from './components/SuperintendentView';
 import { SynthStudioView } from './components/SynthStudioView';
 import { TopBar, WorkspaceTab } from './components/TopBar';
-import { useFirebase } from './context/FirebaseContext';
+import { useFirebase, type ListenerProfileFields } from './context/FirebaseContext';
 import {
   AutoDjConfig,
   CollectiveStateSnapshot,
@@ -61,12 +62,15 @@ function detectListenerRegion(): WorldRegionId {
 export default function App() {
   const {
     user,
+    authReady,
+    listenerProfile,
     authBusy,
     cloudError,
     clearCloudError,
     signIn,
     signOutUser,
     syncUserPreferences,
+    updateListenerProfile,
   } = useFirebase();
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('broadcast');
@@ -554,6 +558,16 @@ export default function App() {
     [collective, syncUserPreferences]
   );
 
+  const handleSaveListenerProfile = useCallback(
+    async (profile: ListenerProfileFields) => {
+      await updateListenerProfile(profile);
+      setListenerRegion(profile.preferredRegion);
+      listenerRegionRef.current = profile.preferredRegion;
+      handleSelectStation(profile.preferredStation);
+    },
+    [handleSelectStation, updateListenerProfile]
+  );
+
   const handleChangeListenerRegion = useCallback(
     (regionId: WorldRegionId) => {
       setListenerRegion(regionId);
@@ -905,6 +919,7 @@ export default function App() {
           showMoodCanvas={showMoodCanvas}
           onToggleMoodCanvas={handleToggleMoodCanvas}
           authUser={user}
+          profileName={listenerProfile?.displayName}
           authBusy={authBusy}
           onSignIn={() => void signIn()}
           onSignOut={() => void signOutUser()}
@@ -960,7 +975,16 @@ export default function App() {
           </div>
         )}
 
-        {loading || !collective ? (
+        {activeTab === 'profile' ? (
+          <ListenerProfileView
+            authReady={authReady}
+            authBusy={authBusy}
+            user={user}
+            profile={listenerProfile}
+            onSignIn={() => void signIn()}
+            onSave={handleSaveListenerProfile}
+          />
+        ) : loading || !collective ? (
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {Array.from({ length: 4 }).map((_, i) => (
