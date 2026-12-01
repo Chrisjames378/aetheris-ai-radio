@@ -7,12 +7,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { synthEngine } from './audio/HybridSynthEngine';
 import { CollectiveView } from './components/CollectiveView';
+import { ListenerProfileView } from './components/ListenerProfileView';
 import { LiveBroadcastView } from './components/LiveBroadcastView';
 import { MoodReactiveBackgroundCanvas } from './components/MoodReactiveBackgroundCanvas';
 import { SuperintendentView } from './components/SuperintendentView';
 import { SynthStudioView } from './components/SynthStudioView';
 import { TopBar, WorkspaceTab } from './components/TopBar';
-import { useFirebase } from './context/FirebaseContext';
+import { useFirebase, type ListenerProfileFields } from './context/FirebaseContext';
 import {
   AutoDjConfig,
   CollectiveStateSnapshot,
@@ -61,12 +62,15 @@ function detectListenerRegion(): WorldRegionId {
 export default function App() {
   const {
     user,
+    authReady,
+    listenerProfile,
     authBusy,
     cloudError,
     clearCloudError,
     signIn,
     signOutUser,
     syncUserPreferences,
+    updateListenerProfile,
   } = useFirebase();
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('broadcast');
@@ -554,6 +558,16 @@ export default function App() {
     [collective, syncUserPreferences]
   );
 
+  const handleSaveListenerProfile = useCallback(
+    async (profile: ListenerProfileFields) => {
+      await updateListenerProfile(profile);
+      setListenerRegion(profile.preferredRegion);
+      listenerRegionRef.current = profile.preferredRegion;
+      handleSelectStation(profile.preferredStation);
+    },
+    [handleSelectStation, updateListenerProfile]
+  );
+
   const handleChangeListenerRegion = useCallback(
     (regionId: WorldRegionId) => {
       setListenerRegion(regionId);
@@ -895,6 +909,12 @@ export default function App() {
       )}
 
       <div className="relative z-10 flex min-h-screen flex-col">
+        <a
+          href="#main-content"
+          className="sr-only z-50 rounded bg-amber-400 px-4 py-2 font-semibold text-[#15110A] focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+        >
+          Skip to main content
+        </a>
         <TopBar
           activeTab={activeTab}
           onSelectTab={setActiveTab}
@@ -905,12 +925,13 @@ export default function App() {
           showMoodCanvas={showMoodCanvas}
           onToggleMoodCanvas={handleToggleMoodCanvas}
           authUser={user}
+          profileName={listenerProfile?.displayName}
           authBusy={authBusy}
           onSignIn={() => void signIn()}
           onSignOut={() => void signOutUser()}
         />
 
-        <main className="mx-auto w-full max-w-[1440px] flex-1 px-3.5 py-4 sm:px-6 sm:py-6">
+        <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-[1440px] flex-1 px-3.5 py-4 sm:px-6 sm:py-6 focus-visible:ring-2 focus-visible:ring-amber-500/50 focus-visible:outline-none">
         {auditioningEntry && (
           <div
             role="status"
@@ -960,7 +981,17 @@ export default function App() {
           </div>
         )}
 
-        {loading || !collective ? (
+        {activeTab === 'profile' ? (
+          <ListenerProfileView
+            authReady={authReady}
+            authBusy={authBusy}
+            user={user}
+            profile={listenerProfile}
+            onSignIn={() => void signIn()}
+            onSave={handleSaveListenerProfile}
+            onTuneStation={handleSelectStation}
+          />
+        ) : loading || !collective ? (
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {Array.from({ length: 4 }).map((_, i) => (

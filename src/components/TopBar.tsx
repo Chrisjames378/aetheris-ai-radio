@@ -1,7 +1,7 @@
 import { Eye, EyeOff, LogIn, LogOut, Radio, Volume2, VolumeX } from 'lucide-react';
 import type { User } from 'firebase/auth';
 
-export type WorkspaceTab = 'broadcast' | 'synth' | 'collective' | 'superintendent';
+export type WorkspaceTab = 'broadcast' | 'synth' | 'collective' | 'superintendent' | 'profile';
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
@@ -13,6 +13,7 @@ interface TopBarProps {
   showMoodCanvas: boolean;
   onToggleMoodCanvas: () => void;
   authUser: User | null;
+  profileName?: string;
   authBusy: boolean;
   onSignIn: () => void;
   onSignOut: () => void;
@@ -23,6 +24,7 @@ const NAV_ITEMS: { id: WorkspaceTab; label: string }[] = [
   { id: 'synth', label: 'Synth Studio' },
   { id: 'collective', label: 'Collective 512' },
   { id: 'superintendent', label: 'Superintendent' },
+  { id: 'profile', label: 'Listener Profile' },
 ];
 
 export function TopBar({
@@ -35,12 +37,13 @@ export function TopBar({
   showMoodCanvas,
   onToggleMoodCanvas,
   authUser,
+  profileName,
   authBusy,
   onSignIn,
   onSignOut,
 }: TopBarProps) {
   const volumePercent = Math.round(masterVolume * 100);
-  const firstName = authUser?.displayName?.split(' ')[0] || 'Account';
+  const firstName = profileName?.split(' ')[0] || authUser?.displayName?.split(' ')[0] || 'Account';
 
   return (
     <header className="sticky top-0 z-30 border-b border-white/8 bg-[#0A0C0F]/95 backdrop-blur-sm">
@@ -142,8 +145,9 @@ export function TopBar({
               type="button"
               disabled={authBusy}
               onClick={onSignOut}
-              title={`Signed in as ${authUser.email || authUser.displayName} (click to sign out)`}
-              className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-[#171B22] px-2 py-1.5 sm:px-2.5 sm:py-2 text-xs font-medium text-[#D1D5DB] hover:bg-[#1E242E] transition-colors whitespace-nowrap shrink-0"
+              aria-label={`Sign out of ${profileName || authUser.email || authUser.displayName || 'your account'}`}
+              title={`Signed in as ${profileName || authUser.email || authUser.displayName} (click to sign out)`}
+              className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-[#171B22] px-2 py-1.5 sm:px-2.5 sm:py-2 text-xs font-medium text-[#D1D5DB] hover:bg-[#1E242E] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
             >
               <LogOut className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">{firstName}</span>
@@ -153,8 +157,9 @@ export function TopBar({
               type="button"
               disabled={authBusy}
               onClick={onSignIn}
+              aria-label="Sign in with Google"
               title="Sign in with Google for Cloud Presets & Mix Sharing"
-              className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-[#171B22] px-2 py-1.5 sm:px-2.5 sm:py-2 text-xs font-medium text-[#D1D5DB] hover:bg-[#1E242E] transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-[#171B22] px-2 py-1.5 sm:px-2.5 sm:py-2 text-xs font-medium text-[#D1D5DB] hover:bg-[#1E242E] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
             >
               <LogIn className="h-3.5 w-3.5 text-amber-400 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Sign In</span>
@@ -201,7 +206,9 @@ export function TopBar({
                 ? 'Synth'
                 : item.id === 'collective'
                   ? 'Collective'
-                  : 'Super';
+                  : item.id === 'profile'
+                    ? 'Profile'
+                    : 'Super';
           return (
             <button
               key={item.id}
