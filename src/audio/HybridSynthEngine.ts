@@ -5,6 +5,7 @@ import {
   StationGenre,
   StemKey,
   StemMixerState,
+  StemSpatialConfig,
   SynthPatch,
 } from '../types/radio';
 import { normToParamValue } from './automationConfig';
@@ -138,7 +139,13 @@ export class HybridSynthEngine {
     pad: { ...DEFAULT_STEM_MIXER.pad },
   };
   private perfFx: PerformanceFxState = { ...DEFAULT_PERF_FX };
-  private spatialOverride: SpatialSoundscapeConfig | null = null;
+  private spatialOverride: Partial<Record<StemKey, StemSpatialConfig>> | null = null;
+  private lastPannerCoords: Record<StemKey, { x: number; y: number; z: number }> = {
+    drums: { x: 0, y: -0.08, z: -0.35 },
+    bass: { x: 0, y: -0.22, z: -0.42 },
+    lead: { x: 0.15, y: 0.34, z: -0.45 },
+    pad: { x: 0, y: 0.55, z: 0.18 },
+  };
 
   private decks: Record<'A' | 'B', DeckState> = {
     A: {
@@ -515,12 +522,14 @@ export class HybridSynthEngine {
     this.applyPerfFxToGraph();
   }
 
-  public getSpatialOverride(): SpatialSoundscapeConfig | null {
+  public getSpatialOverride(): Partial<Record<StemKey, StemSpatialConfig>> | null {
     return this.spatialOverride;
   }
 
-  public setSpatialOverride(next: SpatialSoundscapeConfig | null) {
-    this.spatialOverride = next;
+  public setSpatialOverride(
+    next: Partial<Record<StemKey, StemSpatialConfig>> | null
+  ) {
+    this.spatialOverride = next && Object.keys(next).length > 0 ? { ...next } : null;
     if (!this.ctx) return;
     const active = this.decks[this.activeDeck];
     if (active.patch) {
@@ -528,12 +537,91 @@ export class HybridSynthEngine {
     }
   }
 
+  public getLivePannerVectors(): Record<
+    StemKey,
+    {
+      x: number;
+      y: number;
+      z: number;
+      metersX: number;
+      metersY: number;
+      metersZ: number;
+      isOverridden: boolean;
+    }
+  > {
+    const active = this.decks[this.activeDeck];
+    const resolved = resolvePatchSpatial(
+      active.patch ?? this.patch,
+      active.genre ?? this.genre
+    );
+    const step64 = active.currentStep;
+
+    const readStem = (stem: StemKey, panner: PannerNode | null) => {
+      const overrideCfg = this.spatialOverride?.[stem];
+      const cfg = overrideCfg ?? resolved[stem];
+      const fallback = computeStemSpatialCoords(cfg, step64);
+      let nx = fallback.x;
+      let ny = fallback.y;
+      let nz = fallback.z;
+
+      if (
+        this.ctx &&
+        this.isPlaying &&
+        panner &&
+        'positionX' in panner
+      ) {
+        nx = panner.positionX.value / SPATIAL_STAGE_METERS;
+        ny = panner.positionY.value / SPATIAL_STAGE_METERS;
+        nz = panner.positionZ.value / SPATIAL_STAGE_METERS;
+      } else if (this.lastPannerCoords[stem] && this.ctx && this.isPlaying) {
+        nx = this.lastPannerCoords[stem].x;
+        ny = this.lastPannerCoords[stem].y;
+        nz = this.lastPannerCoords[stem].z;
+      }
+
+      return {
+        x: Number(nx.toFixed(3)),
+        y: Number(ny.toFixed(3)),
+        z: Number(nz.toFixed(3)),
+        metersX: Number((nx * SPATIAL_STAGE_METERS).toFixed(2)),
+        metersY: Number((ny * SPATIAL_STAGE_METERS).toFixed(2)),
+        metersZ: Number((nz * SPATIAL_STAGE_METERS).toFixed(2)),
+        isOverridden: Boolean(overrideCfg),
+      };
+    };
+
+    return {
+      drums: readStem('drums', active.drumsPanner),
+      bass: readStem('bass', active.bassPanner),
+      lead: readStem('lead', active.leadPanner),
+      pad: readStem('pad', active.padPanner),
+    };
+  }
+
+  private getEffectiveDeckSpatial(
+    deck: DeckState,
+    patch: SynthPatch
+  ): SpatialSoundscapeConfig {
+    const autoCfg = resolvePatchSpatial(patch, deck.genre);
+    if (!this.spatialOverride) return autoCfg;
+    return {
+      drums: this.spatialOverride.drums ?? autoCfg.drums,
+      bass: this.spatialOverride.bass ?? autoCfg.bass,
+      lead: this.spatialOverride.lead ?? autoCfg.lead,
+      pad: this.spatialOverride.pad ?? autoCfg.pad,
+    };
+  }
+
   private setPannerCoords(
     panner: PannerNode | null,
     coords: { x: number; y: number; z: number },
     atTime: number,
-    rampEndTime?: number
+    rampEndTime?: number,
+    stem?: StemKey
   ) {
+    if (stem) {
+      this.lastPannerCoords[stem] = coords;
+    }
     if (!panner) return;
     const px = coords.x * SPATIAL_STAGE_METERS;
     const py = coords.y * SPATIAL_STAGE_METERS;
@@ -545,9 +633,12 @@ export class HybridSynthEngine {
         panner.positionY.linearRampToValueAtTime(py, rampEndTime);
         panner.positionZ.linearRampToValueAtTime(pz, rampEndTime);
       } else {
-        panner.positionX.setTargetAtTime(px, atTime, 0.05);
-        panner.positionY.setTargetAtTime(py, atTime, 0.05);
-        panner.positionZ.setTargetAtTime(pz, atTime, 0.05);
+        panner.positionX.cancelScheduledValues(atTime);
+        panner.positionY.cancelScheduledValues(atTime);
+        panner.positionZ.cancelScheduledValues(atTime);
+        panner.positionX.setTargetAtTime(px, atTime, 0.035);
+        panner.positionY.setTargetAtTime(py, atTime, 0.035);
+        panner.positionZ.setTargetAtTime(pz, atTime, 0.035);
       }
     } else {
       const legacy = panner as unknown as {
@@ -564,27 +655,35 @@ export class HybridSynthEngine {
   ) {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
-    const cfg =
-      this.spatialOverride ?? resolvePatchSpatial(patch, deck.genre);
+    const cfg = this.getEffectiveDeckSpatial(deck, patch);
+    const isActive = deck.id === this.activeDeck;
     this.setPannerCoords(
       deck.drumsPanner,
       computeStemSpatialCoords(cfg.drums, step64),
-      now
+      now,
+      undefined,
+      isActive ? 'drums' : undefined
     );
     this.setPannerCoords(
       deck.bassPanner,
       computeStemSpatialCoords(cfg.bass, step64),
-      now
+      now,
+      undefined,
+      isActive ? 'bass' : undefined
     );
     this.setPannerCoords(
       deck.leadPanner,
       computeStemSpatialCoords(cfg.lead, step64),
-      now
+      now,
+      undefined,
+      isActive ? 'lead' : undefined
     );
     this.setPannerCoords(
       deck.padPanner,
       computeStemSpatialCoords(cfg.pad, step64),
-      now
+      now,
+      undefined,
+      isActive ? 'pad' : undefined
     );
   }
 
@@ -595,33 +694,37 @@ export class HybridSynthEngine {
     time: number,
     stepDur: number
   ) {
-    const cfg =
-      this.spatialOverride ?? resolvePatchSpatial(patch, deck.genre);
+    const cfg = this.getEffectiveDeckSpatial(deck, patch);
     const nextStep = (step64 + 1) % 64;
     const rampEnd = time + stepDur;
+    const isActive = deck.id === this.activeDeck;
     this.setPannerCoords(
       deck.drumsPanner,
       computeStemSpatialCoords(cfg.drums, nextStep),
       time,
-      rampEnd
+      rampEnd,
+      isActive ? 'drums' : undefined
     );
     this.setPannerCoords(
       deck.bassPanner,
       computeStemSpatialCoords(cfg.bass, nextStep),
       time,
-      rampEnd
+      rampEnd,
+      isActive ? 'bass' : undefined
     );
     this.setPannerCoords(
       deck.leadPanner,
       computeStemSpatialCoords(cfg.lead, nextStep),
       time,
-      rampEnd
+      rampEnd,
+      isActive ? 'lead' : undefined
     );
     this.setPannerCoords(
       deck.padPanner,
       computeStemSpatialCoords(cfg.pad, nextStep),
       time,
-      rampEnd
+      rampEnd,
+      isActive ? 'pad' : undefined
     );
   }
 

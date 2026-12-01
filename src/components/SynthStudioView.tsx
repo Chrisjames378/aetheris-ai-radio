@@ -13,6 +13,7 @@ import {
 import { AutomationLanesEditor } from './AutomationLanesEditor';
 import { SoundMorpherPanel } from './SoundMorpherPanel';
 import { SpatialStagePanel } from './SpatialStagePanel';
+import { SpatialVectorOverridePanel } from './SpatialVectorOverridePanel';
 import { StemMixerPanel } from './StemMixerPanel';
 import { SynthPresetManager } from './SynthPresetManager';
 
@@ -285,6 +286,17 @@ export function SynthStudioView({
       <SpatialStagePanel
         stationId={activeStationId}
         patch={patch}
+        isAudioActive={isAudioActive}
+        currentBar={currentBar}
+        currentStep={currentStep}
+        onUpdatePatch={onUpdatePatch}
+      />
+
+      {/* 3D Perspective PannerNode Vector Monitor & Manual Stem Override */}
+      <SpatialVectorOverridePanel
+        stationId={activeStationId}
+        patch={patch}
+        stemMixer={stemMixer}
         isAudioActive={isAudioActive}
         currentBar={currentBar}
         currentStep={currentStep}
