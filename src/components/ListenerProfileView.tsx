@@ -48,7 +48,7 @@ export function ListenerProfileView({
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    setDraft(profile);
+    setDraft((current) => (profile ? current ?? profile : null));
   }, [profile]);
 
   const updateDraft = <K extends keyof ListenerProfileFields>(
@@ -280,7 +280,10 @@ export function ListenerProfileView({
                     key={station.id}
                     type="button"
                     aria-pressed={draft.preferredStation === station.id}
-                    onClick={() => onTuneStation(station.id)}
+                    onClick={() => {
+                      onTuneStation(station.id);
+                      updateDraft('preferredStation', station.id);
+                    }}
                     className="min-h-10 rounded-md border border-amber-400/20 bg-amber-400/5 px-3 py-2 text-xs font-medium text-amber-200 transition hover:border-amber-400/50 hover:bg-amber-400/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                   >
                     {station.label}
