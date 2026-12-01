@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { LockKeyhole, Radio, Save, UserRound } from 'lucide-react';
+import { LockKeyhole, Radio, Save, Star, UserRound } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { ListenerProfileFields } from '../context/FirebaseContext';
 import type { StationGenre, WorldRegionId } from '../types/radio';
@@ -11,6 +11,7 @@ interface ListenerProfileViewProps {
   profile: ListenerProfileFields | null;
   onSignIn: () => void;
   onSave: (profile: ListenerProfileFields) => Promise<void>;
+  onTuneStation: (station: StationGenre) => void;
 }
 
 const STATIONS: { id: StationGenre; label: string; detail: string }[] = [
@@ -39,6 +40,7 @@ export function ListenerProfileView({
   profile,
   onSignIn,
   onSave,
+  onTuneStation,
 }: ListenerProfileViewProps) {
   const [draft, setDraft] = useState<ListenerProfileFields | null>(profile);
   const [isSaving, setIsSaving] = useState(false);
@@ -136,7 +138,9 @@ export function ListenerProfileView({
     draft.displayName !== profile.displayName ||
     draft.bio !== profile.bio ||
     draft.preferredRegion !== profile.preferredRegion ||
-    draft.preferredStation !== profile.preferredStation;
+    draft.preferredStation !== profile.preferredStation ||
+    draft.favoriteStations.length !== profile.favoriteStations.length ||
+    draft.favoriteStations.some((station) => !profile.favoriteStations.includes(station));
   const initial = (draft.displayName.trim()[0] || 'L').toLocaleUpperCase();
   const selectedStation = STATIONS.find((station) => station.id === draft.preferredStation);
 
@@ -145,7 +149,7 @@ export function ListenerProfileView({
       <div className="relative border-b border-white/8 bg-gradient-to-br from-amber-500/10 via-[#111419] to-[#111419] px-5 py-6 sm:px-8 sm:py-8">
         <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex min-w-0 items-center gap-4">
-            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full border border-amber-400/35 bg-[#171B22] font-mono text-xl font-semibold text-amber-300 shadow-inner shadow-amber-500/10" aria-label={`Avatar initial ${initial}`}>
+            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full border border-amber-400/35 bg-[#171B22] font-mono text-xl font-semibold text-amber-300 shadow-inner shadow-amber-500/10" role="img" aria-label={`Avatar initial ${initial}`}>
               {initial}
             </div>
             <div className="min-w-0">
@@ -224,6 +228,38 @@ export function ListenerProfileView({
               </select>
             </div>
           </div>
+
+          <fieldset className="space-y-3">
+            <legend className="text-sm font-medium text-[#E5E7EB]">Saved stations</legend>
+            <p className="text-xs leading-5 text-[#7F8792]">Choose stations to keep in your personal quick-tune list.</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {STATIONS.map((station) => {
+                const checked = draft.favoriteStations.includes(station.id);
+                return (
+                  <label
+                    key={station.id}
+                    className="flex min-h-11 cursor-pointer items-center gap-3 rounded-md border border-white/8 bg-[#0C0E12] px-3 py-2 text-sm text-[#D1D5DB] transition-colors hover:border-amber-400/30 focus-within:ring-2 focus-within:ring-amber-500/50"
+                  >
+                    <input
+                      type="checkbox"
+                      name="favoriteStations"
+                      value={station.id}
+                      checked={checked}
+                      onChange={() => updateDraft(
+                        'favoriteStations',
+                        checked
+                          ? draft.favoriteStations.filter((favorite) => favorite !== station.id)
+                          : [...draft.favoriteStations, station.id]
+                      )}
+                      className="h-4 w-4 accent-amber-400"
+                    />
+                    <span className="min-w-0 truncate">{station.label}</span>
+                    {checked && <Star className="ml-auto h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />}
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
         </div>
 
         <aside className="flex flex-col gap-4 rounded-lg border border-white/8 bg-[#0C0E12] p-4 sm:p-5">
@@ -235,8 +271,28 @@ export function ListenerProfileView({
             <p className="text-lg font-medium text-[#F1F3F5]">{selectedStation?.label}</p>
             <p className="mt-1 text-xs leading-5 text-[#89919C]">{selectedStation?.detail}</p>
           </div>
+          <div className="space-y-2 border-t border-white/8 pt-4">
+            <p className="text-xs font-medium uppercase tracking-[0.12em] text-[#8B949E]">Quick tune</p>
+            {draft.favoriteStations.length ? (
+              <div className="flex flex-wrap gap-2">
+                {STATIONS.filter((station) => draft.favoriteStations.includes(station.id)).map((station) => (
+                  <button
+                    key={station.id}
+                    type="button"
+                    aria-pressed={draft.preferredStation === station.id}
+                    onClick={() => onTuneStation(station.id)}
+                    className="min-h-10 rounded-md border border-amber-400/20 bg-amber-400/5 px-3 py-2 text-xs font-medium text-amber-200 transition hover:border-amber-400/50 hover:bg-amber-400/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                  >
+                    {station.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs leading-5 text-[#7F8792]">Select a station to add your first quick-tune option.</p>
+            )}
+          </div>
           <div className="mt-auto border-t border-white/8 pt-4 text-xs leading-5 text-[#7F8792]">
-            Your name, note, region, and station preference are stored on your account. Other listeners can&apos;t read these profile settings.
+            Your name, note, region, station preference, and favorites are private to your account.
           </div>
         </aside>
 

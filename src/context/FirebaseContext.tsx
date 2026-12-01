@@ -76,6 +76,7 @@ export interface ListenerProfileFields {
   bio: string;
   preferredRegion: WorldRegionId;
   preferredStation: StationGenre;
+  favoriteStations: StationGenre[];
 }
 
 interface FirebaseContextValue {
@@ -289,6 +290,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
               bio: '',
               preferredRegion: 'north_america',
               preferredStation: 'witchhouse',
+              favoriteStations: ['witchhouse'],
             };
             await setDoc(profileRef, {
               uid: nextUser.uid,
@@ -325,6 +327,11 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
               preferredStation: stations.includes(data.preferredStation)
                 ? data.preferredStation
                 : 'witchhouse',
+              favoriteStations: Array.isArray(data.favoriteStations)
+                ? [...new Set(data.favoriteStations.filter((station): station is StationGenre => stations.includes(station)))].slice(0, 4)
+                : stations.includes(data.preferredStation)
+                  ? [data.preferredStation]
+                  : ['witchhouse'],
             });
           }
         } catch (err) {
@@ -333,6 +340,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
             bio: '',
             preferredRegion: 'north_america',
             preferredStation: 'witchhouse',
+            favoriteStations: ['witchhouse'],
           });
           try {
             handleFirestoreError(err, OperationType.WRITE, profilePath);
@@ -622,6 +630,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         bio: profile.bio.trim().slice(0, 180),
         preferredRegion: profile.preferredRegion,
         preferredStation: profile.preferredStation,
+        favoriteStations: [...new Set(profile.favoriteStations)].slice(0, 4),
       };
       if (cleanProfile.displayName.length < 2) {
         throw new Error('Display name must be at least 2 characters.');

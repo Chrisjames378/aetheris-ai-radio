@@ -145,8 +145,9 @@ export function TopBar({
               type="button"
               disabled={authBusy}
               onClick={onSignOut}
+              aria-label={`Sign out of ${profileName || authUser.email || authUser.displayName || 'your account'}`}
               title={`Signed in as ${profileName || authUser.email || authUser.displayName} (click to sign out)`}
-              className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-[#171B22] px-2 py-1.5 sm:px-2.5 sm:py-2 text-xs font-medium text-[#D1D5DB] hover:bg-[#1E242E] transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-[#171B22] px-2 py-1.5 sm:px-2.5 sm:py-2 text-xs font-medium text-[#D1D5DB] hover:bg-[#1E242E] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
             >
               <LogOut className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">{firstName}</span>
@@ -156,8 +157,9 @@ export function TopBar({
               type="button"
               disabled={authBusy}
               onClick={onSignIn}
+              aria-label="Sign in with Google"
               title="Sign in with Google for Cloud Presets & Mix Sharing"
-              className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-[#171B22] px-2 py-1.5 sm:px-2.5 sm:py-2 text-xs font-medium text-[#D1D5DB] hover:bg-[#1E242E] transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-[#171B22] px-2 py-1.5 sm:px-2.5 sm:py-2 text-xs font-medium text-[#D1D5DB] hover:bg-[#1E242E] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
             >
               <LogIn className="h-3.5 w-3.5 text-amber-400 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Sign In</span>
