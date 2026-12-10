@@ -333,7 +333,19 @@ async function configureFrontend() {
     });
     return;
   }
-  const vite: ViteDevServer = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
+  const vite: ViteDevServer = await createViteServer({
+    plugins: [{
+      name: 'aetheris-preview-no-hmr-client',
+      transformIndexHtml: {
+        order: 'post',
+        handler(html) {
+          return html.replace(/<script[^>]*src=["']\/@vite\/client["'][^>]*><\/script>\s*/g, '');
+        },
+      },
+    }],
+    server: { middlewareMode: true, hmr: false },
+    appType: 'spa',
+  });
   app.use(vite.middlewares);
 }
 
