@@ -110,7 +110,7 @@ export function resolveThinkingLevel(modelId: string, requested: ThinkingLevel):
   if (model.includes('gemini-4-neon') || model.includes('gemini-4-hydrogen')) {
     return requested === 'minimal' ? 'low' : requested;
   }
-  if (model.includes('flash-lite')) return requested === 'xhigh' ? 'high' : requested === 'minimal' ? 'minimal' : requested;
+  if (model.includes('flash-lite')) return 'minimal';
   return requested === 'xhigh' || requested === 'minimal' ? 'high' : requested;
 }
 
@@ -189,6 +189,11 @@ export function getAiModelTelemetry() {
     specialistLayer: {
       logicalAgents: 512,
       note: 'The 512 H-### entries are logical specialist roles in the application registry. They are orchestrated through the runtime model routes below; they are not 512 separately provisioned Gemini model instances.',
+    },
+    modelCouncil: {
+      enabled: process.env.AETHERIS_AI_COUNCIL_ENABLED !== 'false',
+      secondOpinionModel: process.env.AETHERIS_AI_COUNCIL_MODEL?.trim() || 'gemini-4-argon',
+      policy: 'Parallel independent patch critique; a single healthy result is accepted when the second model is unavailable.',
     },
     tasks,
     models,
