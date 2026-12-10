@@ -238,6 +238,7 @@ async function createInteractionJsonWithFallback(
   input: string,
   config: {
     task?: AiTask;
+    preferredModel?: string;
     systemInstruction?: string;
     responseSchema: Record<string, unknown>;
     previousInteractionId?: string;
@@ -247,7 +248,7 @@ async function createInteractionJsonWithFallback(
   const task = config.task ?? 'composition';
   const route = getModelRoute(task);
   const requestedThinking = config.thinkingLevel ?? route.thinkingLevel;
-  const modelCandidates = [route.primary, ...route.fallbacks];
+  const modelCandidates = [...new Set([...(config.preferredModel ? [config.preferredModel] : []), route.primary, ...route.fallbacks])];
   let lastError: unknown = null;
 
   for (const model of modelCandidates) {
@@ -714,48 +715,124 @@ Be conservative: do not claim measured audio properties from metadata alone. Est
 Input:
 ${JSON.stringify(payload)}`;
 
+  const responseSchema = {
+    type: Type.OBJECT,
+    properties: {
+      genreFitScore: { type: Type.NUMBER },
+      headroomSafeProb: { type: Type.NUMBER },
+      spatialClarityProb: { type: Type.NUMBER },
+      melodicCohesionScore: { type: Type.NUMBER },
+      dynamicContrastProb: { type: Type.NUMBER },
+      djMixReadinessScore: { type: Type.NUMBER },
+      recommendedFocus: { type: Type.STRING },
+      confidence: { type: Type.NUMBER },
+    },
+    required: [
+      'genreFitScore',
+      'headroomSafeProb',
+      'spatialClarityProb',
+      'melodicCohesionScore',
+      'dynamicContrastProb',
+      'djMixReadinessScore',
+      'recommendedFocus',
+      'confidence',
+    ],
+  };
+
   try {
-    const result = await createInteractionJsonWithFallback(ai, prompt, {
-      task: 'evaluation',
-      thinkingLevel: 'medium',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          genreFitScore: { type: Type.NUMBER },
-          headroomSafeProb: { type: Type.NUMBER },
-          spatialClarityProb: { type: Type.NUMBER },
-          melodicCohesionScore: { type: Type.NUMBER },
-          dynamicContrastProb: { type: Type.NUMBER },
-          djMixReadinessScore: { type: Type.NUMBER },
-          recommendedFocus: { type: Type.STRING },
-          confidence: { type: Type.NUMBER },
-        },
-        required: [
-          'genreFitScore',
-          'headroomSafeProb',
-          'spatialClarityProb',
-          'melodicCohesionScore',
-          'dynamicContrastProb',
-          'djMixReadinessScore',
-          'recommendedFocus',
-          'confidence',
-        ],
-      },
-    });
-    const parsed = JSON.parse(result.rawText) as Record<string, unknown>;
+    const councilEnabled = process.env.AETHERIS_AI_COUNCIL_ENABLED !== 'false';
+    const secondModel = process.env.AETHERIS_AI_COUNCIL_MODEL?.trim() || 'gemini-4-argon';
+    const requests = [
+      createInteractionJsonWithFallback(ai, prompt, {
+        task: 'evaluation',
+        thinkingLevel: 'medium',
+        responseSchema,
+      }),
+    ];
+
+    // Run a genuinely independent second model in parallel. Each model call
+    // is tracked separately and has its own quota/outage fallback chain.
+    if (councilEnabled) {
+      requests.push(
+        createInteractionJsonWithFallback(ai, prompt, {
+          task: 'evaluation',
+          preferredModel: secondModel,
+          thinkingLevel: 'medium',
+          responseSchema,
+        })
+      );
+    }
+
+    const settled = await Promise.allSettled(requests);
+    const successful = settled
+      .filter((entry): entry is PromiseFulfilledResult<InteractionJsonResult> => entry.status === 'fulfilled')
+      .map((entry) => entry.value)
+      .filter((entry) => Boolean(entry.rawText));
+
+    if (successful.length === 0) {
+      const failed = settled.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+      throw failed?.reason ?? new Error('No AI critic returned a structured assessment.');
+    }
+
+    const assessments = successful.map((result) =>
+      JSON.parse(result.rawText) as Record<string, unknown>
+    );
+    const scoreKeys = [
+      'genreFitScore',
+      'headroomSafeProb',
+      'spatialClarityProb',
+      'melodicCohesionScore',
+      'dynamicContrastProb',
+      'djMixReadinessScore',
+      'confidence',
+    ];
     const score = (key: string, fallback = 0.5) => {
-      const value = Number(parsed[key]);
-      return Number.isFinite(value) ? Number(clamp(value, 0, 1).toFixed(3)) : fallback;
+      const values = assessments
+        .map((assessment) => Number(assessment[key]))
+        .filter((value) => Number.isFinite(value))
+        .map((value) => clamp(value, 0, 1));
+      if (values.length === 0) return fallback;
+      return Number((values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(3));
     };
-    const focus = String(parsed.recommendedFocus ?? 'timbral_drive');
+
+    const focusVotes = new Map<string, number>();
+    for (const assessment of assessments) {
+      const focus = String(assessment.recommendedFocus ?? 'timbral_drive');
+      focusVotes.set(focus, (focusVotes.get(focus) ?? 0) + 1);
+    }
+    const focus = [...focusVotes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'timbral_drive';
     const focusLabels: Record<string, string> = {
       harmonic_depth: 'Harmonic Depth',
       rhythmic_pocket: 'Rhythmic Pocket',
       spatial_width: 'Spatial 3D Width',
       timbral_drive: 'Timbral & Wavetable Motion',
     };
+
+    let disagreement = 0;
+    if (assessments.length > 1) {
+      const deviations: number[] = [];
+      for (const key of scoreKeys) {
+        const values = assessments
+          .map((assessment) => Number(assessment[key]))
+          .filter((value) => Number.isFinite(value));
+        if (values.length > 1) {
+          deviations.push(Math.max(...values) - Math.min(...values));
+        }
+      }
+      disagreement = deviations.length
+        ? deviations.reduce((sum, value) => sum + value, 0) / deviations.length
+        : 0;
+    }
+    const councilAgreement = Number(clamp(1 - disagreement, 0, 1).toFixed(3));
+    const calibratedConfidence = Number(
+      clamp(score('confidence') * (0.8 + councilAgreement * 0.2), 0, 1).toFixed(3)
+    );
+    const modelNames = [...new Set(successful.map((result) => result.modelUsed))];
+
     return {
-      modelUsed: result.modelUsed,
+      modelUsed: modelNames.length > 1
+        ? `${modelNames.join(' + ')} (${modelNames.length}-model council)`
+        : modelNames[0],
       genreFitScore: score('genreFitScore'),
       headroomSafeProb: score('headroomSafeProb'),
       spatialClarityProb: score('spatialClarityProb'),
@@ -763,7 +840,7 @@ ${JSON.stringify(payload)}`;
       dynamicContrastProb: score('dynamicContrastProb'),
       djMixReadinessScore: score('djMixReadinessScore'),
       recommendedFocus: focusLabels[focus] ?? focusLabels.timbral_drive,
-      confidence: score('confidence'),
+      confidence: calibratedConfidence,
     };
   } catch (err) {
     console.warn('Model-based patch evaluation skipped:', parseGeminiError(err).message);
