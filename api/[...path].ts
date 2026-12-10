@@ -1,16 +1,26 @@
-import {
-  createCollectiveRegistry,
-  createInitialRegionalMood,
-  createInitialStationMemory,
-  createInitialStations,
-} from '../server/collectiveRegistry';
+import { radioSnapshot } from './radioSnapshot';
 
 // Keep the critical serverless read APIs independent from the long-running
 // WebSocket, audio encoder, and Gemini orchestration stack.
-const models = createCollectiveRegistry();
-const stations = createInitialStations();
-const stationMemory = createInitialStationMemory();
-const regionalMood = createInitialRegionalMood();
+const models = Array.from({ length: 512 }, (_, index) => {
+  const i = index + 1;
+  const id = `H-${String(i).padStart(3, '0')}`;
+  const stations = ['witchhouse', 'wave', 'future_garage', 'progressive_trance'];
+  const clusters = ['Synthesis', 'Harmonic', 'Rhythm', 'Broadcast', 'Mastering'];
+  const assignedStation = stations[index % stations.length];
+  const cluster = i <= 16 ? 'Superintendent' : clusters[index % clusters.length];
+  return {
+    id,
+    codename: `Aetheris-${cluster}-${String(i).padStart(3, '0')}`,
+    cluster,
+    assignedStation,
+    specialty: `${cluster} calibration for ${assignedStation.replace('_', ' ')}`,
+    synergyWeight: Number((1 + ((i * 13) % 45) / 100).toFixed(2)),
+    cyclesCompleted: 4 + ((i * 5) % 19),
+    lastContribution: `Calibrated ${assignedStation.replace('_', ' ')} ${cluster.toLowerCase()} weights`,
+  };
+});
+const { stations, stationMemory, regionalMood } = radioSnapshot;
 const startedAt = Date.now();
 
 const stationHealth = Object.fromEntries(
