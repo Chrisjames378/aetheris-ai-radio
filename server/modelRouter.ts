@@ -186,6 +186,10 @@ export function getAiModelTelemetry() {
     provider: 'Google Gemini',
     routingMode: 'capability-aware with ordered fallback',
     telemetryScope: 'since process start; in-memory only',
+    specialistLayer: {
+      logicalAgents: 512,
+      note: 'The 512 H-### entries are logical specialist roles in the application registry. They are orchestrated through the runtime model routes below; they are not 512 separately provisioned Gemini model instances.',
+    },
     tasks,
     models,
   };
