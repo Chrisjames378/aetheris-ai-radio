@@ -389,9 +389,36 @@ export type ServerWsEvent =
       };
     }
   | {
+      type: 'stream:telemetry';
+      payload: {
+        stations: Record<StationGenre, StationStreamTelemetry>;
+        serverEpochMs: number;
+      };
+    }
+  | {
       type: 'error';
       payload: { message: string; stationId?: StationGenre };
     };
+
+export interface StationStreamTelemetry {
+  stationId: StationGenre;
+  sampleRate: number;
+  channels: number;
+  patchId: string;
+  patchTitle: string;
+  bpm: number;
+  rmsDb: number;
+  peakDb: number;
+  activeHttpListeners: number;
+  totalSecondsRendered: number;
+  crossfading: boolean;
+  voiceActive: boolean;
+  mp3EncoderActive: boolean;
+  oggEncoderActive: boolean;
+  bar: number;
+  step: number;
+  lastComposedAt: number;
+}
 
 export interface ServerStationHealth {
   stationId: StationGenre;

@@ -1,0 +1,365 @@
+import { useEffect, useRef, useState } from 'react';
+import { Check, Copy, FileAudio, Play, Radio, Square } from 'lucide-react';
+import {
+  StationGenre,
+  StationState,
+  StationStreamTelemetry,
+} from '../types/radio';
+
+type StreamFormatOption = 'mp3' | 'ogg' | 'wav';
+
+interface LiveStreamEndpointPanelProps {
+  activeStationId: StationGenre;
+  stations: Record<StationGenre, StationState>;
+  streamTelemetry: Record<StationGenre, StationStreamTelemetry> | null;
+  isLocalSynthActive: boolean;
+  onStopLocalSynth: () => void;
+  masterVolume: number;
+  onSelectStation: (stationId: StationGenre) => void;
+}
+
+const STATION_ORDER: StationGenre[] = [
+  'witchhouse',
+  'wave',
+  'future_garage',
+  'progressive_trance',
+];
+
+const FORMAT_OPTIONS: { id: StreamFormatOption; label: string }[] = [
+  { id: 'mp3', label: 'MP3 192k' },
+  { id: 'ogg', label: 'Opus 128k' },
+  { id: 'wav', label: 'WAV 44.1k' },
+];
+
+function formatDuration(totalSec: number): string {
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function dbToMeterPct(db: number): number {
+  return Math.max(2, Math.min(100, Math.round(((db + 54) / 54) * 100)));
+}
+
+export function LiveStreamEndpointPanel({
+  activeStationId,
+  stations,
+  streamTelemetry,
+  isLocalSynthActive,
+  onStopLocalSynth,
+  masterVolume,
+  onSelectStation,
+}: LiveStreamEndpointPanelProps) {
+  const [format, setFormat] = useState<StreamFormatOption>('mp3');
+  const [isStreamPlaying, setIsStreamPlaying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const origin =
+    typeof window !== 'undefined' ? window.location.origin : '';
+  const activeStreamPath = `/api/stream/${activeStationId}.${format}`;
+  const activeStreamUrl = `${origin}${activeStreamPath}`;
+  const activeStation = stations[activeStationId];
+  const activeTelemetry = streamTelemetry?.[activeStationId];
+
+  // Keep HTML5 <audio> volume synced with global master volume
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.volume = Math.max(0, Math.min(1, masterVolume));
+    }
+  }, [masterVolume]);
+
+  // Stop HTTP stream playback if user starts the client Web Audio Synth
+  useEffect(() => {
+    if (isLocalSynthActive && isStreamPlaying) {
+      const el = audioRef.current;
+      if (el) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+      }
+      setIsStreamPlaying(false);
+      setIsBuffering(false);
+    }
+  }, [isLocalSynthActive, isStreamPlaying]);
+
+  // Reload live endpoint if station or codec format changes while playing
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el || !isStreamPlaying) return;
+
+    setStreamError(null);
+    setIsBuffering(true);
+    el.src = `${activeStreamPath}?ts=${Date.now()}`;
+    el.volume = Math.max(0, Math.min(1, masterVolume));
+    void el.play().catch((err) => {
+      setIsStreamPlaying(false);
+      setIsBuffering(false);
+      setStreamError(
+        err instanceof Error ? err.message : 'Unable to start live stream endpoint.'
+      );
+    });
+  }, [activeStationId, activeStreamPath, isStreamPlaying, masterVolume]);
+
+  // Cleanup on unmount
+  useEffect(() => {
+    const el = audioRef.current;
+    return () => {
+      if (el) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+      }
+    };
+  }, []);
+
+  const handleToggleStream = async () => {
+    const el = audioRef.current;
+    if (!el) return;
+
+    if (isStreamPlaying) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+      setIsStreamPlaying(false);
+      setIsBuffering(false);
+      return;
+    }
+
+    if (isLocalSynthActive) {
+      onStopLocalSynth();
+    }
+
+    setStreamError(null);
+    setIsBuffering(true);
+    setIsStreamPlaying(true);
+  };
+
+  const handleCopyUrl = async (stationId: StationGenre, fmt: StreamFormatOption) => {
+    const url = `${origin}/api/stream/${stationId}.${fmt}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(`${stationId}:${fmt}`);
+      window.setTimeout(() => {
+        setCopiedId((prev) => (prev === `${stationId}:${fmt}` ? null : prev));
+      }, 1800);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  return (
+    <section
+      aria-label="Live Server Audio Streaming Pipeline"
+      className="rounded-lg border border-white/8 bg-[#111419]/88 p-5 backdrop-blur-[2px]"
+    >
+      {/* Hidden audio element streaming continuous server audio */}
+      <audio
+        ref={audioRef}
+        preload="none"
+        crossOrigin="anonymous"
+        onPlaying={() => setIsBuffering(false)}
+        onWaiting={() => {
+          if (isStreamPlaying) setIsBuffering(true);
+        }}
+        onError={() => {
+          if (isStreamPlaying) {
+            setIsBuffering(false);
+            setIsStreamPlaying(false);
+            setStreamError('Live radio endpoint interrupted. Click Play Live Stream to reconnect.');
+          }
+        }}
+      />
+
+      {/* Header & Direct Stream Controls */}
+      <div className="flex flex-col gap-4 border-b border-white/8 pb-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#8B949E]">
+            <Radio className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+            <span className="font-medium text-[#F1F3F5]">
+              Continuous Live Radio Endpoint
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">
+              {activeTelemetry
+                ? `${(activeTelemetry.sampleRate / 1000).toFixed(1)} kHz Stereo`
+                : '44.1 kHz Stereo'}
+            </span>
+            {activeTelemetry?.voiceActive && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-amber-400">Host Voice Mixed Live</span>
+              </>
+            )}
+            {activeTelemetry?.crossfading && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-cyan-400">Deck Crossfade Active</span>
+              </>
+            )}
+          </div>
+          <p className="mt-1 truncate font-mono text-xs text-[#9CA3AF]">
+            {activeStreamUrl}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div
+            role="group"
+            aria-label="Stream codec format"
+            className="flex items-center gap-1 rounded-md border border-white/10 bg-[#0B0D11] p-1"
+          >
+            {FORMAT_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setFormat(opt.id)}
+                className={`rounded px-2.5 py-1.5 text-xs font-mono transition-colors whitespace-nowrap ${
+                  format === opt.id
+                    ? 'bg-[#1D222B] text-[#F1F3F5]'
+                    : 'text-[#8B949E] hover:text-[#F1F3F5]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleToggleStream()}
+            className={`inline-flex items-center gap-2 rounded-md px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+              isStreamPlaying
+                ? 'border border-emerald-500/60 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                : 'bg-emerald-500 text-[#07110C] hover:bg-emerald-400'
+            }`}
+          >
+            {isStreamPlaying ? (
+              <>
+                <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                <span>
+                  {isBuffering
+                    ? 'Connecting Stream...'
+                    : `Stop ${activeStation.name} Stream`}
+                </span>
+              </>
+            ) : (
+              <>
+                <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                <span>Listen to Live Endpoint</span>
+              </>
+            )}
+          </button>
+
+          <a
+            href={`/api/stream/${activeStationId}/playlist.m3u?format=${format}`}
+            download={`aetheris-${activeStationId}.m3u`}
+            className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-[#171B22] px-3.5 py-2 text-xs font-medium text-[#D1D5DB] hover:bg-[#1E242E] transition-colors whitespace-nowrap shrink-0"
+          >
+            <FileAudio className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+            <span>Download .m3u</span>
+          </a>
+        </div>
+      </div>
+
+      {streamError && (
+        <p role="alert" className="mt-3 text-xs text-red-300">
+          {streamError}
+        </p>
+      )}
+
+      {/* 4-Station Continuous Pipeline Matrix */}
+      <div className="mt-4 grid grid-cols-1 divide-y divide-white/8 sm:grid-cols-2 sm:divide-y-0 sm:gap-x-6 sm:gap-y-4 lg:grid-cols-4 lg:divide-x lg:gap-0">
+        {STATION_ORDER.map((id, idx) => {
+          const st = stations[id];
+          const tel = streamTelemetry?.[id];
+          const isSelected = id === activeStationId;
+          const meterPct = tel ? dbToMeterPct(tel.rmsDb) : 12;
+          const copied = copiedId === `${id}:${format}`;
+
+          return (
+            <div
+              key={id}
+              className={`py-3 sm:py-0 ${idx > 0 ? 'lg:pl-5' : ''} ${idx < 3 ? 'lg:pr-5' : ''}`}
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => onSelectStation(id)}
+                  className={`truncate text-left font-display text-sm font-semibold transition-colors ${
+                    isSelected
+                      ? 'text-amber-400'
+                      : 'text-[#F1F3F5] hover:text-amber-300'
+                  }`}
+                >
+                  {st.name}
+                </button>
+                <span className="font-mono text-[11px] text-[#8B949E] tabular-nums shrink-0">
+                  {st.frequency}
+                </span>
+              </div>
+
+              <div className="mt-0.5 truncate text-xs text-[#9CA3AF]">
+                {tel?.patchTitle || st.currentPatch.title}
+              </div>
+
+              {/* Real Server RMS Output Meter */}
+              <div className="mt-2.5 flex items-center gap-2">
+                <div
+                  className="h-1.5 flex-1 overflow-hidden rounded-sm bg-[#0B0D11]"
+                  aria-label={`${st.name} server RMS level`}
+                >
+                  <div
+                    className={`h-full transition-all duration-300 ${
+                      tel && tel.rmsDb > -6 ? 'bg-amber-400' : 'bg-emerald-400'
+                    }`}
+                    style={{ width: `${meterPct}%` }}
+                  />
+                </div>
+                <span className="w-14 text-right font-mono text-[10px] text-[#8B949E] tabular-nums shrink-0">
+                  {tel ? `${tel.rmsDb.toFixed(1)} dB` : '-- dB'}
+                </span>
+              </div>
+
+              <div className="mt-2 flex items-center justify-between font-mono text-[10px] text-[#6E7781] tabular-nums">
+                <span>
+                  {st.currentPatch.bpm} BPM · {tel ? `B${tel.bar + 1}:${String(tel.step + 1).padStart(2, '0')}` : 'Live'}
+                </span>
+                <span>
+                  {tel ? formatDuration(tel.totalSecondsRendered) : '00:00:00'}
+                </span>
+              </div>
+
+              <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-mono text-[#8B949E] tabular-nums">
+                  {tel ? `${tel.activeHttpListeners} tuned in` : '0 tuned in'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyUrl(id, format)}
+                  className="inline-flex items-center gap-1 text-[#9CA3AF] hover:text-[#F1F3F5] transition-colors whitespace-nowrap"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                      <span className="text-emerald-300">Copied URL</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" aria-hidden="true" />
+                      <span>Copy .{format}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}

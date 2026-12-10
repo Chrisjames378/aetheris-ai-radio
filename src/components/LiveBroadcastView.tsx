@@ -16,9 +16,11 @@ import {
   RadioBroadcastMessage,
   ReactionKind,
   StationGenre,
+  StationStreamTelemetry,
 } from '../types/radio';
 import { resolvePatchSpatial } from '../audio/spatialConfig';
 import { LiveReactionBar } from './LiveReactionBar';
+import { LiveStreamEndpointPanel } from './LiveStreamEndpointPanel';
 import { RadioScheduleWidget } from './RadioScheduleWidget';
 import { SpectrumVisualizer } from './SpectrumVisualizer';
 
@@ -47,6 +49,9 @@ interface LiveBroadcastViewProps {
   b2bNotice: string | null;
   onSendReaction: (kind: ReactionKind) => void;
   onUpdateAutoDj: (partial: Partial<AutoDjConfig>) => void;
+  streamTelemetry: Record<StationGenre, StationStreamTelemetry> | null;
+  onStopLocalSynth: () => void;
+  masterVolume: number;
 }
 
 const STATION_ORDER: StationGenre[] = [
@@ -105,6 +110,9 @@ export function LiveBroadcastView({
   b2bNotice,
   onSendReaction,
   onUpdateAutoDj,
+  streamTelemetry,
+  onStopLocalSynth,
+  masterVolume,
 }: LiveBroadcastViewProps) {
   const [topicInput, setTopicInput] = useState('');
   const [isSendingChat, setIsSendingChat] = useState(false);
@@ -593,6 +601,17 @@ export function LiveBroadcastView({
           </form>
         </div>
       </section>
+
+      {/* Live Server-Rendered Radio Streaming Endpoint */}
+      <LiveStreamEndpointPanel
+        activeStationId={activeStationId}
+        stations={collective.stations}
+        streamTelemetry={streamTelemetry}
+        isLocalSynthActive={isAudioActive}
+        onStopLocalSynth={onStopLocalSynth}
+        masterVolume={masterVolume}
+        onSelectStation={onSelectStation}
+      />
 
       {/* Live Listener Reactions & Autonomous Auto-DJ */}
       <LiveReactionBar

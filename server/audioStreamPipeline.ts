@@ -1,0 +1,1154 @@
+import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
+import type { Request, Response } from 'express';
+import { normToParamValue } from '../src/audio/automationConfig.ts';
+import { computeStemSpatialCoords, resolvePatchSpatial } from '../src/audio/spatialConfig.ts';
+import {
+  OscWaveform,
+  StationGenre,
+  StationStreamTelemetry,
+  SynthPatch,
+} from '../src/types/radio.ts';
+
+export const STREAM_SAMPLE_RATE = 44100;
+export const STREAM_CHANNELS = 2;
+const BLOCK_FRAMES = 1764; // 40ms per tick at 44.1kHz
+const BLOCK_MS = 40;
+const RING_SECONDS = 4;
+const RING_BYTE_CAPACITY = STREAM_SAMPLE_RATE * STREAM_CHANNELS * 2 * RING_SECONDS;
+const CROSSFADE_SAMPLES = Math.round(STREAM_SAMPLE_RATE * 3.5);
+const MAX_CLIENT_QUEUE_BYTES = 512 * 1024;
+
+export type StreamFormat = 'mp3' | 'ogg' | 'wav';
+
+function clamp(v: number, min: number, max: number): number {
+  if (!Number.isFinite(v)) return min;
+  return Math.min(max, Math.max(min, v));
+}
+
+function midiToFreq(midi: number): number {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+function degreeToMidi(
+  rootMidi: number,
+  scale: number[],
+  degree: number,
+  octaveOffset = 0
+): number {
+  const len = Math.max(1, scale.length);
+  const oct = Math.floor(degree / len) + octaveOffset;
+  const idx = ((degree % len) + len) % len;
+  return rootMidi + oct * 12 + scale[idx];
+}
+
+function polyBlep(t: number, dt: number): number {
+  if (t < dt) {
+    const x = t / dt;
+    return x + x - x * x - 1;
+  }
+  if (t > 1 - dt) {
+    const x = (t - 1) / dt;
+    return x * x + x + x + 1;
+  }
+  return 0;
+}
+
+function sampleOsc(wave: OscWaveform, phase: number, dt: number): number {
+  switch (wave) {
+    case 'sine':
+      return Math.sin(phase * Math.PI * 2);
+    case 'triangle': {
+      const s = phase < 0.5 ? 4 * phase - 1 : 3 - 4 * phase;
+      return s;
+    }
+    case 'square': {
+      let s = phase < 0.5 ? 1 : -1;
+      s += polyBlep(phase, dt);
+      s -= polyBlep((phase + 0.5) % 1, dt);
+      return s * 0.72;
+    }
+    case 'sawtooth':
+    default: {
+      let s = 2 * phase - 1;
+      s -= polyBlep(phase, dt);
+      return s * 0.78;
+    }
+  }
+}
+
+function panGains(x: number, z: number): { l: number; r: number } {
+  const pan = clamp(x, -1, 1);
+  const angle = ((pan + 1) * Math.PI) / 4;
+  const depthAtten = 1 / (1 + Math.max(0, z) * 0.25);
+  return {
+    l: Math.cos(angle) * depthAtten,
+    r: Math.sin(angle) * depthAtten,
+  };
+}
+
+function createStreamingWavHeader(): Buffer {
+  const buf = Buffer.alloc(44);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(0x7ffffff0, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20); // PCM
+  buf.writeUInt16LE(STREAM_CHANNELS, 22);
+  buf.writeUInt32LE(STREAM_SAMPLE_RATE, 24);
+  buf.writeUInt32LE(STREAM_SAMPLE_RATE * STREAM_CHANNELS * 2, 28);
+  buf.writeUInt16LE(STREAM_CHANNELS * 2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(0x7fffffc0, 40);
+  return buf;
+}
+
+function decodeBase64AudioTo44kStereo(
+  audioBase64: string,
+  mimeType: string
+): Float32Array | null {
+  try {
+    const raw = Buffer.from(audioBase64, 'base64');
+    if (raw.length < 44) return null;
+
+    let sampleRate = 24000;
+    let channels = 1;
+    let bitsPerSample = 16;
+    let dataOffset = 0;
+    let dataSize = raw.length;
+
+    const rateMatch = mimeType.match(/rate=(\d+)/i);
+    if (rateMatch) {
+      sampleRate = Math.max(8000, Math.min(96000, Number(rateMatch[1])));
+    }
+
+    if (raw.toString('ascii', 0, 4) === 'RIFF' && raw.toString('ascii', 8, 12) === 'WAVE') {
+      let offset = 12;
+      while (offset + 8 <= raw.length) {
+        const chunkId = raw.toString('ascii', offset, offset + 4);
+        const chunkSize = raw.readUInt32LE(offset + 4);
+        if (chunkId === 'fmt ' && offset + 24 <= raw.length) {
+          channels = Math.max(1, Math.min(2, raw.readUInt16LE(offset + 10)));
+          sampleRate = raw.readUInt32LE(offset + 12) || sampleRate;
+          bitsPerSample = raw.readUInt16LE(offset + 22) || 16;
+        } else if (chunkId === 'data') {
+          dataOffset = offset + 8;
+          dataSize = Math.min(chunkSize, raw.length - dataOffset);
+          break;
+        }
+        offset += 8 + chunkSize + (chunkSize % 2);
+      }
+    }
+
+    if (bitsPerSample !== 16 || dataSize < 4) return null;
+    const frameBytes = channels * 2;
+    const srcFrames = Math.floor(dataSize / frameBytes);
+    if (srcFrames <= 0) return null;
+
+    const ratio = sampleRate / STREAM_SAMPLE_RATE;
+    const outFrames = Math.max(1, Math.floor(srcFrames / ratio));
+    const stereo = new Float32Array(outFrames * 2);
+
+    const readFrame = (idx: number, ch: number) => {
+      const clampedIdx = Math.max(0, Math.min(srcFrames - 1, idx));
+      const bytePos = dataOffset + clampedIdx * frameBytes + Math.min(ch, channels - 1) * 2;
+      if (bytePos + 2 > raw.length) return 0;
+      return raw.readInt16LE(bytePos) / 32768;
+    };
+
+    for (let i = 0; i < outFrames; i++) {
+      const srcPos = i * ratio;
+      const i0 = Math.floor(srcPos);
+      const frac = srcPos - i0;
+      const l0 = readFrame(i0, 0);
+      const l1 = readFrame(i0 + 1, 0);
+      const r0 = channels > 1 ? readFrame(i0, 1) : l0;
+      const r1 = channels > 1 ? readFrame(i0 + 1, 1) : l1;
+      stereo[i * 2] = l0 + (l1 - l0) * frac;
+      stereo[i * 2 + 1] = r0 + (r1 - r0) * frac;
+    }
+
+    return stereo;
+  } catch {
+    return null;
+  }
+}
+
+interface PadVoice {
+  freq: number;
+  phase: number;
+  panOffset: number;
+}
+
+class PatchSynthDeck {
+  private genre: StationGenre;
+  public patch: SynthPatch;
+
+  // Sequencer timing
+  public currentStep64 = 0;
+  private stepSamplePos = 0;
+  private stepTotalSamples = 5512;
+  private barIndex = 0;
+  private step16 = 0;
+
+  // Percussion & ducking
+  private kickEnv = 0;
+  private kickPhase = 0;
+  private snareEnv = 0;
+  private snareTonePhase = 0;
+  private hatEnv = 0;
+  private hatDecayCoef = 0.9965;
+  private sidechainDuck = 1.0;
+
+  // Bass
+  private bassFreq = 55;
+  private bassTargetFreq = 55;
+  private bassPhase1 = 0;
+  private bassPhase2 = 0;
+  private bassSubPhase = 0;
+  private bassEnv = 0;
+  private bassGate = false;
+
+  // Lead
+  private leadFreq = 220;
+  private leadPhase1 = 0;
+  private leadPhase2 = 0;
+  private leadEnv = 0;
+  private leadStage: 'idle' | 'attack' | 'decay' | 'sustain' | 'release' = 'idle';
+
+  // Pad polyphony
+  private padVoices: PadVoice[] = [];
+  private padEnv = 0;
+
+  // Filter + LFO + ambient noise
+  private lfoPhase = 0;
+  private svfLowL = 0;
+  private svfBandL = 0;
+  private svfLowR = 0;
+  private svfBandR = 0;
+  private noiseLp = 0;
+  private prng = 0x13579bdf;
+
+  // Spatial smoothed panning
+  private drumsPan = { l: 0.7, r: 0.7 };
+  private bassPan = { l: 0.7, r: 0.7 };
+  private leadPan = { l: 0.7, r: 0.7 };
+  private padPan = { l: 0.7, r: 0.7 };
+
+  // Delay & Reverb buffers
+  private delayBufL = new Float32Array(STREAM_SAMPLE_RATE * 2);
+  private delayBufR = new Float32Array(STREAM_SAMPLE_RATE * 2);
+  private delayIdx = 0;
+
+  private combL1 = new Float32Array(1557);
+  private combL2 = new Float32Array(1617);
+  private combL3 = new Float32Array(1491);
+  private combR1 = new Float32Array(1589);
+  private combR2 = new Float32Array(1657);
+  private combR3 = new Float32Array(1511);
+  private combIdx1 = 0;
+  private combIdx2 = 0;
+  private combIdx3 = 0;
+  private combLpL = 0;
+  private combLpR = 0;
+
+  // Automated overrides evaluated per step
+  private effCutoff = 1200;
+  private effResonance = 2.0;
+  private effDetuneCents = 18;
+  private effLfoDepth = 300;
+  private effSubLevel = 0.6;
+  private effDrive = 0.2;
+
+  constructor(genre: StationGenre, patch: SynthPatch, initialStep64 = 0) {
+    this.genre = genre;
+    this.patch = patch;
+    this.currentStep64 = initialStep64 % 64;
+    this.syncAutomationForStep(this.currentStep64);
+    this.triggerStep(this.currentStep64);
+  }
+
+  public hotUpdatePatch(nextPatch: SynthPatch) {
+    this.patch = nextPatch;
+    this.syncAutomationForStep(this.currentStep64);
+  }
+
+  private nextWhiteNoise(): number {
+    this.prng = (this.prng * 1664525 + 1013904223) >>> 0;
+    return (this.prng / 0xffffffff) * 2 - 1;
+  }
+
+  private syncAutomationForStep(step64: number) {
+    const p = this.patch;
+    const auto = p.automation;
+    const sampleLane = (id: keyof NonNullable<SynthPatch['automation']>, fallback: number) => {
+      const lane = auto?.[id];
+      if (!lane?.enabled || !lane.points?.length) return fallback;
+      const pt = lane.points[step64 % lane.points.length] ?? 0.5;
+      return normToParamValue(id, pt);
+    };
+    this.effCutoff = sampleLane('filterCutoff', p.filterCutoff);
+    this.effResonance = sampleLane('filterResonance', p.filterResonance);
+    this.effDetuneCents = sampleLane('detuneCents', p.detuneCents);
+    this.effLfoDepth = sampleLane('lfoDepth', p.lfoDepth);
+    this.effSubLevel = sampleLane('subLevel', p.subLevel);
+    this.effDrive = sampleLane('drive', p.drive);
+  }
+
+  private computeStepDurationSamples(step16: number): number {
+    const bpm = clamp(this.patch.bpm, 55, 165);
+    const baseStepSec = 60 / bpm / 4;
+    const swingAmt = clamp(this.patch.swing, 0, 0.32) * 0.48 * baseStepSec;
+    const durSec = step16 % 2 === 0 ? baseStepSec + swingAmt : Math.max(0.04, baseStepSec - swingAmt);
+    return Math.max(800, Math.round(durSec * STREAM_SAMPLE_RATE));
+  }
+
+  private triggerStep(step64: number) {
+    const p = this.patch;
+    this.barIndex = Math.floor(step64 / 16) % 4;
+    this.step16 = step64 % 16;
+    this.stepTotalSamples = this.computeStepDurationSamples(this.step16);
+    this.stepSamplePos = 0;
+
+    this.syncAutomationForStep(step64);
+
+    // Update spatial stereo pan from 3D soundstage config
+    const sp = resolvePatchSpatial(p, this.genre);
+    const dC = computeStemSpatialCoords(sp.drums, step64);
+    const bC = computeStemSpatialCoords(sp.bass, step64);
+    const lC = computeStemSpatialCoords(sp.lead, step64);
+    const pC = computeStemSpatialCoords(sp.pad, step64);
+    this.drumsPan = panGains(dC.x, dC.z);
+    this.bassPan = panGains(bC.x, bC.z);
+    this.leadPan = panGains(lC.x, lC.z);
+    this.padPan = panGains(pC.x, pC.z);
+
+    // Kick
+    const kickVel = p.steps.kick[this.step16] ?? 0;
+    if (kickVel > 0.05) {
+      this.kickEnv = clamp(kickVel, 0.2, 1.0);
+      this.kickPhase = 0;
+      this.sidechainDuck = 0.28;
+    }
+
+    // Snare
+    const snareVel = p.steps.snare[this.step16] ?? 0;
+    if (snareVel > 0.05) {
+      this.snareEnv = clamp(snareVel, 0.2, 1.0);
+      this.snareTonePhase = 0;
+    }
+
+    // Hat
+    const hatVel = p.steps.hat[this.step16] ?? 0;
+    if (hatVel > 0.05) {
+      this.hatEnv = clamp(hatVel, 0.15, 1.0);
+      this.hatDecayCoef = hatVel > 0.74 ? 0.9985 : 0.9958;
+    }
+
+    // Bass
+    const bassDeg = p.steps.bass[this.step16] ?? null;
+    if (bassDeg !== null) {
+      const midi = degreeToMidi(p.rootMidi, p.scaleIntervals, bassDeg, 0);
+      this.bassTargetFreq = midiToFreq(midi);
+      if (!this.bassGate) this.bassFreq = this.bassTargetFreq;
+      this.bassGate = true;
+      this.bassEnv = 1.0;
+    } else if (this.step16 % 4 === 3) {
+      this.bassGate = false;
+    }
+
+    // Lead
+    const leadDeg = p.steps.lead[this.step16] ?? null;
+    if (leadDeg !== null) {
+      const midi = degreeToMidi(p.rootMidi, p.scaleIntervals, leadDeg, 2);
+      this.leadFreq = midiToFreq(midi);
+      this.leadStage = 'attack';
+    } else if (this.leadStage !== 'idle') {
+      this.leadStage = 'release';
+    }
+
+    // Pad chord on bar boundary
+    if (this.step16 === 0) {
+      const chords = p.steps.padChords;
+      const chord = chords?.[this.barIndex % Math.max(1, chords.length)] ?? [0, 3, 7];
+      this.padVoices = chord.slice(0, 4).map((deg, idx) => ({
+        freq: midiToFreq(degreeToMidi(p.rootMidi, p.scaleIntervals, deg, 1)),
+        phase: (idx * 0.23) % 1,
+        panOffset: (idx - 1.5) * 0.22,
+      }));
+      this.padEnv = 0.25;
+    }
+  }
+
+  public renderBlock(outL: Float32Array, outR: Float32Array, numSamples: number) {
+    const p = this.patch;
+    const bpm = clamp(p.bpm, 55, 165);
+    const delaySec = clamp(p.delayTimeBeats, 0.125, 1.5) * (60 / bpm);
+    const delaySamples = Math.max(128, Math.min(this.delayBufL.length - 1, Math.round(delaySec * STREAM_SAMPLE_RATE)));
+    const delayMix = clamp(p.delayMix, 0, 0.72);
+    const reverbMix = clamp(p.reverbMix, 0, 0.85);
+    const detuneRatio = Math.pow(2, clamp(this.effDetuneCents, 0, 50) / 1200);
+    const subLvl = clamp(this.effSubLevel, 0, 1);
+    const driveGain = 1 + clamp(this.effDrive, 0, 0.85) * 2.6;
+
+    const atkInc = 1 / Math.max(24, clamp(p.attack, 0.004, 0.8) * STREAM_SAMPLE_RATE);
+    const decCoef = Math.exp(-1 / Math.max(60, clamp(p.decay, 0.04, 1.6) * STREAM_SAMPLE_RATE));
+    const relCoef = Math.exp(-1 / Math.max(120, clamp(p.release, 0.05, 2.2) * STREAM_SAMPLE_RATE));
+    const sustainLvl = clamp(p.sustain, 0.05, 1.0);
+
+    const snareDecay = this.genre === 'witchhouse' ? 0.99935 : this.genre === 'future_garage' ? 0.9985 : 0.999;
+    const kickDecay = this.genre === 'witchhouse' ? 0.99965 : 0.99935;
+
+    for (let i = 0; i < numSamples; i++) {
+      if (this.stepSamplePos >= this.stepTotalSamples) {
+        this.currentStep64 = (this.currentStep64 + 1) % 64;
+        this.triggerStep(this.currentStep64);
+      }
+      this.stepSamplePos += 1;
+
+      const white = this.nextWhiteNoise();
+
+      // Sidechain recovery
+      this.sidechainDuck += (1.0 - this.sidechainDuck) * 0.00028;
+
+      // 1. Kick
+      let kickSig = 0;
+      if (this.kickEnv > 0.001) {
+        const kickFreq = 44 + 115 * Math.pow(this.kickEnv, 2.6);
+        this.kickPhase = (this.kickPhase + kickFreq / STREAM_SAMPLE_RATE) % 1;
+        kickSig = Math.sin(this.kickPhase * Math.PI * 2) * this.kickEnv * 0.85;
+        this.kickEnv *= kickDecay;
+      }
+
+      // 2. Snare
+      let snareSig = 0;
+      if (this.snareEnv > 0.001) {
+        this.snareTonePhase = (this.snareTonePhase + 185 / STREAM_SAMPLE_RATE) % 1;
+        const body = Math.sin(this.snareTonePhase * Math.PI * 2) * 0.25;
+        snareSig = (body + white * 0.42) * this.snareEnv;
+        this.snareEnv *= snareDecay;
+      }
+
+      // 3. Hat
+      let hatSig = 0;
+      if (this.hatEnv > 0.001) {
+        hatSig = white * 0.22 * this.hatEnv;
+        this.hatEnv *= this.hatDecayCoef;
+      }
+
+      const drumMix = kickSig + snareSig + hatSig;
+
+      // 4. Bass (detuned dual osc + sub)
+      let bassSig = 0;
+      if (this.bassEnv > 0.002) {
+        this.bassFreq += (this.bassTargetFreq - this.bassFreq) * 0.008;
+        const dt1 = this.bassFreq / STREAM_SAMPLE_RATE;
+        const dt2 = (this.bassFreq * (1 + (detuneRatio - 1) * 0.45)) / STREAM_SAMPLE_RATE;
+        const dtSub = (this.bassFreq * 0.5) / STREAM_SAMPLE_RATE;
+        this.bassPhase1 = (this.bassPhase1 + dt1) % 1;
+        this.bassPhase2 = (this.bassPhase2 + dt2) % 1;
+        this.bassSubPhase = (this.bassSubPhase + dtSub) % 1;
+        const o1 = sampleOsc(p.osc1Wave, this.bassPhase1, dt1);
+        const o2 = sampleOsc(p.osc2Wave, this.bassPhase2, dt2);
+        const sub = Math.sin(this.bassSubPhase * Math.PI * 2) * subLvl * 0.85;
+        bassSig = ((o1 + o2) * 0.24 + sub * 0.34) * this.bassEnv * this.sidechainDuck;
+        this.bassEnv *= this.bassGate ? 0.99993 : 0.9989;
+      }
+
+      // 5. Lead ADSR
+      if (this.leadStage === 'attack') {
+        this.leadEnv += atkInc;
+        if (this.leadEnv >= 1) {
+          this.leadEnv = 1;
+          this.leadStage = 'decay';
+        }
+      } else if (this.leadStage === 'decay') {
+        this.leadEnv = sustainLvl + (this.leadEnv - sustainLvl) * decCoef;
+        if (Math.abs(this.leadEnv - sustainLvl) < 0.002) {
+          this.leadStage = 'sustain';
+        }
+      } else if (this.leadStage === 'release') {
+        this.leadEnv *= relCoef;
+        if (this.leadEnv < 0.001) {
+          this.leadEnv = 0;
+          this.leadStage = 'idle';
+        }
+      }
+
+      let leadSig = 0;
+      if (this.leadEnv > 0.001) {
+        const dtL1 = this.leadFreq / STREAM_SAMPLE_RATE;
+        const dtL2 = (this.leadFreq * detuneRatio) / STREAM_SAMPLE_RATE;
+        this.leadPhase1 = (this.leadPhase1 + dtL1) % 1;
+        this.leadPhase2 = (this.leadPhase2 + dtL2) % 1;
+        const l1 = sampleOsc(p.osc1Wave, this.leadPhase1, dtL1);
+        const l2 = sampleOsc(p.osc2Wave, this.leadPhase2, dtL2);
+        leadSig = (l1 + l2) * 0.16 * this.leadEnv;
+      }
+
+      // 6. Pad polyphonic chord
+      this.padEnv += (0.85 - this.padEnv) * 0.00018;
+      let padL = 0;
+      let padR = 0;
+      for (let v = 0; v < this.padVoices.length; v++) {
+        const pv = this.padVoices[v];
+        const dtP = pv.freq / STREAM_SAMPLE_RATE;
+        pv.phase = (pv.phase + dtP) % 1;
+        const val = sampleOsc('sawtooth', pv.phase, dtP) * 0.075 * this.padEnv * this.sidechainDuck;
+        const sideL = 0.5 - pv.panOffset * 0.4;
+        const sideR = 0.5 + pv.panOffset * 0.4;
+        padL += val * sideL;
+        padR += val * sideR;
+      }
+
+      // Ambient vinyl / atmosphere noise
+      this.noiseLp += (white - this.noiseLp) * 0.09;
+      const noiseBed = this.noiseLp * clamp(p.noiseLevel, 0, 0.35) * 0.14;
+
+      // Spatial stem stereo sum (pre-filter synth + drums)
+      const synthPreL =
+        bassSig * this.bassPan.l +
+        leadSig * this.leadPan.l +
+        padL * this.padPan.l * 1.4 +
+        noiseBed;
+      const synthPreR =
+        bassSig * this.bassPan.r +
+        leadSig * this.leadPan.r +
+        padR * this.padPan.r * 1.4 +
+        noiseBed;
+
+      // LFO + State Variable Filter
+      this.lfoPhase = (this.lfoPhase + clamp(p.lfoRate, 0.05, 5) / STREAM_SAMPLE_RATE) % 1;
+      const lfoVal = Math.sin(this.lfoPhase * Math.PI * 2);
+      const cutHz = clamp(this.effCutoff + lfoVal * this.effLfoDepth * 0.65, 160, 8800);
+      const fCoef = Math.min(0.85, 2 * Math.sin((Math.PI * cutHz) / STREAM_SAMPLE_RATE));
+      const qDamp = clamp(1 / Math.max(0.55, this.effResonance * 0.5), 0.14, 1.35);
+
+      const highL = synthPreL - this.svfLowL - qDamp * this.svfBandL;
+      this.svfBandL += fCoef * highL;
+      this.svfLowL += fCoef * this.svfBandL;
+
+      const highR = synthPreR - this.svfLowR - qDamp * this.svfBandR;
+      this.svfBandR += fCoef * highR;
+      this.svfLowR += fCoef * this.svfBandR;
+
+      let filtL = this.svfLowL;
+      let filtR = this.svfLowR;
+      if (p.filterType === 'bandpass') {
+        filtL = this.svfBandL;
+        filtR = this.svfBandR;
+      } else if (p.filterType === 'highpass') {
+        filtL = highL;
+        filtR = highR;
+      }
+
+      // Soft analog drive + drum bus mix
+      let dryL = Math.tanh(filtL * driveGain) * 0.72 + drumMix * this.drumsPan.l;
+      let dryR = Math.tanh(filtR * driveGain) * 0.72 + drumMix * this.drumsPan.r;
+
+      // Tempo-synced ping-pong delay
+      const readIdx = (this.delayIdx - delaySamples + this.delayBufL.length) % this.delayBufL.length;
+      const dL = this.delayBufL[readIdx];
+      const dR = this.delayBufR[readIdx];
+      this.delayBufL[this.delayIdx] = filtL * 0.65 + dR * 0.42;
+      this.delayBufR[this.delayIdx] = filtR * 0.65 + dL * 0.42;
+      this.delayIdx = (this.delayIdx + 1) % this.delayBufL.length;
+
+      dryL += dL * delayMix * 0.55;
+      dryR += dR * delayMix * 0.55;
+
+      // Lightweight stereo comb hall reverb
+      const revInL = filtL * 0.6 + snareSig * 0.35;
+      const revInR = filtR * 0.6 + snareSig * 0.35;
+      const c1L = this.combL1[this.combIdx1];
+      const c2L = this.combL2[this.combIdx2];
+      const c3L = this.combL3[this.combIdx3];
+      const c1R = this.combR1[this.combIdx1];
+      const c2R = this.combR2[this.combIdx2];
+      const c3R = this.combR3[this.combIdx3];
+
+      this.combLpL += ((c1L + c2L + c3L) * 0.33 - this.combLpL) * 0.45;
+      this.combLpR += ((c1R + c2R + c3R) * 0.33 - this.combLpR) * 0.45;
+
+      this.combL1[this.combIdx1] = revInL + c1L * 0.78;
+      this.combL2[this.combIdx2] = revInL + c2L * 0.75;
+      this.combL3[this.combIdx3] = revInL + c3L * 0.72;
+      this.combR1[this.combIdx1] = revInR + c1R * 0.78;
+      this.combR2[this.combIdx2] = revInR + c2R * 0.75;
+      this.combR3[this.combIdx3] = revInR + c3R * 0.72;
+
+      this.combIdx1 = (this.combIdx1 + 1) % this.combL1.length;
+      this.combIdx2 = (this.combIdx2 + 1) % this.combL2.length;
+      this.combIdx3 = (this.combIdx3 + 1) % this.combL3.length;
+
+      outL[i] = dryL + this.combLpL * reverbMix * 0.55;
+      outR[i] = dryR + this.combLpR * reverbMix * 0.55;
+    }
+  }
+}
+
+interface HttpWavClient {
+  res: Response;
+  closed: boolean;
+}
+
+interface HttpEncodedClient {
+  res: Response;
+  closed: boolean;
+}
+
+class StationStreamChannel {
+  public readonly stationId: StationGenre;
+  private activeDeck: PatchSynthDeck;
+  private outgoingDeck: PatchSynthDeck | null = null;
+  private crossfadeRemaining = 0;
+
+  private voiceQueue: Float32Array[] = [];
+  private voiceCursor = 0;
+  private musicDuckGain = 1.0;
+
+  private ringChunks: Buffer[] = [];
+  private ringBytes = 0;
+  private totalSamplesRendered = 0;
+  private lastComposedAt = Date.now();
+  private lastRmsDb = -60;
+  private lastPeakDb = -60;
+
+  private wavClients = new Set<HttpWavClient>();
+  private mp3Clients = new Set<HttpEncodedClient>();
+  private mp3Encoder: ChildProcessWithoutNullStreams | null = null;
+  private mp3FrameRing: Buffer[] = [];
+  private mp3FrameRingBytes = 0;
+  private mp3IdleTimer: NodeJS.Timeout | null = null;
+
+  private oggClients = new Set<{
+    res: Response;
+    proc: ChildProcessWithoutNullStreams;
+    closed: boolean;
+  }>();
+
+  constructor(stationId: StationGenre, initialPatch: SynthPatch) {
+    this.stationId = stationId;
+    this.activeDeck = new PatchSynthDeck(stationId, initialPatch, 0);
+  }
+
+  public updatePatch(patch: SynthPatch) {
+    if (patch.id === this.activeDeck.patch.id) {
+      this.activeDeck.hotUpdatePatch(patch);
+      return;
+    }
+    this.outgoingDeck = this.activeDeck;
+    this.activeDeck = new PatchSynthDeck(
+      this.stationId,
+      patch,
+      this.outgoingDeck.currentStep64
+    );
+    this.crossfadeRemaining = CROSSFADE_SAMPLES;
+    this.lastComposedAt = Date.now();
+  }
+
+  public enqueueHostVoice(audioBase64: string, audioMimeType: string) {
+    const decoded = decodeBase64AudioTo44kStereo(audioBase64, audioMimeType);
+    if (!decoded || decoded.length === 0) return;
+    if (this.voiceQueue.length > 4) {
+      this.voiceQueue.shift();
+    }
+    this.voiceQueue.push(decoded);
+  }
+
+  public tickBlock(
+    bufA_L: Float32Array,
+    bufA_R: Float32Array,
+    bufB_L: Float32Array,
+    bufB_R: Float32Array
+  ) {
+    this.activeDeck.renderBlock(bufA_L, bufA_R, BLOCK_FRAMES);
+
+    if (this.outgoingDeck && this.crossfadeRemaining > 0) {
+      this.outgoingDeck.renderBlock(bufB_L, bufB_R, BLOCK_FRAMES);
+      for (let i = 0; i < BLOCK_FRAMES; i++) {
+        if (this.crossfadeRemaining > 0) {
+          const t = 1 - this.crossfadeRemaining / CROSSFADE_SAMPLES;
+          const gainIn = Math.sin(t * Math.PI * 0.5);
+          const gainOut = Math.cos(t * Math.PI * 0.5);
+          bufA_L[i] = bufA_L[i] * gainIn + bufB_L[i] * gainOut;
+          bufA_R[i] = bufA_R[i] * gainIn + bufB_R[i] * gainOut;
+          this.crossfadeRemaining -= 1;
+        }
+      }
+      if (this.crossfadeRemaining <= 0) {
+        this.outgoingDeck = null;
+      }
+    }
+
+    const pcm = Buffer.allocUnsafe(BLOCK_FRAMES * 4);
+    let sumSq = 0;
+    let peak = 0;
+
+    for (let i = 0; i < BLOCK_FRAMES; i++) {
+      let voiceL = 0;
+      let voiceR = 0;
+      let hasVoice = false;
+
+      if (this.voiceQueue.length > 0) {
+        const head = this.voiceQueue[0];
+        if (this.voiceCursor + 1 < head.length) {
+          voiceL = head[this.voiceCursor];
+          voiceR = head[this.voiceCursor + 1];
+          this.voiceCursor += 2;
+          hasVoice = true;
+        } else {
+          this.voiceQueue.shift();
+          this.voiceCursor = 0;
+        }
+      }
+
+      const targetDuck = hasVoice ? 0.32 : 1.0;
+      this.musicDuckGain += (targetDuck - this.musicDuckGain) * 0.0025;
+
+      const mixL = Math.tanh((bufA_L[i] * this.musicDuckGain + voiceL * 0.92) * 0.85);
+      const mixR = Math.tanh((bufA_R[i] * this.musicDuckGain + voiceR * 0.92) * 0.85);
+
+      const sL = Math.max(-32767, Math.min(32767, Math.round(mixL * 32767)));
+      const sR = Math.max(-32767, Math.min(32767, Math.round(mixR * 32767)));
+      pcm.writeInt16LE(sL, i * 4);
+      pcm.writeInt16LE(sR, i * 4 + 2);
+
+      const absL = Math.abs(mixL);
+      const absR = Math.abs(mixR);
+      if (absL > peak) peak = absL;
+      if (absR > peak) peak = absR;
+      sumSq += mixL * mixL + mixR * mixR;
+    }
+
+    this.totalSamplesRendered += BLOCK_FRAMES;
+    const rms = Math.sqrt(sumSq / (BLOCK_FRAMES * 2));
+    this.lastRmsDb = Number(Math.max(-60, 20 * Math.log10(Math.max(1e-4, rms))).toFixed(1));
+    this.lastPeakDb = Number(Math.max(-60, 20 * Math.log10(Math.max(1e-4, peak))).toFixed(1));
+
+    // Push into rolling PCM pre-roll buffer
+    this.ringChunks.push(pcm);
+    this.ringBytes += pcm.length;
+    while (this.ringBytes > RING_BYTE_CAPACITY && this.ringChunks.length > 1) {
+      const removed = this.ringChunks.shift();
+      if (removed) this.ringBytes -= removed.length;
+    }
+
+    // Fan out to raw WAV HTTP clients
+    for (const client of this.wavClients) {
+      if (client.closed || client.res.destroyed || client.res.writableEnded) {
+        this.wavClients.delete(client);
+        continue;
+      }
+      if (client.res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
+        client.res.write(pcm);
+      }
+    }
+
+    // Feed shared MP3 encoder if active
+    if (this.mp3Encoder && !this.mp3Encoder.killed && this.mp3Encoder.stdin.writable) {
+      if (this.mp3Encoder.stdin.writableLength < MAX_CLIENT_QUEUE_BYTES) {
+        this.mp3Encoder.stdin.write(pcm);
+      }
+    }
+
+    // Feed Ogg/Opus HTTP clients
+    for (const oggClient of this.oggClients) {
+      if (
+        oggClient.closed ||
+        oggClient.res.destroyed ||
+        oggClient.proc.killed ||
+        !oggClient.proc.stdin.writable
+      ) {
+        this.oggClients.delete(oggClient);
+        continue;
+      }
+      if (oggClient.proc.stdin.writableLength < MAX_CLIENT_QUEUE_BYTES) {
+        oggClient.proc.stdin.write(pcm);
+      }
+    }
+  }
+
+  private getPreRollPcm(maxBytes = 176400): Buffer {
+    if (this.ringChunks.length === 0) return Buffer.alloc(0);
+    const merged = Buffer.concat(this.ringChunks);
+    if (merged.length <= maxBytes) return merged;
+    return merged.subarray(merged.length - maxBytes);
+  }
+
+  private ensureMp3Encoder() {
+    if (this.mp3IdleTimer) {
+      clearTimeout(this.mp3IdleTimer);
+      this.mp3IdleTimer = null;
+    }
+    if (this.mp3Encoder && !this.mp3Encoder.killed) return;
+
+    const proc = spawn(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        's16le',
+        '-ar',
+        String(STREAM_SAMPLE_RATE),
+        '-ac',
+        String(STREAM_CHANNELS),
+        '-i',
+        'pipe:0',
+        '-c:a',
+        'libmp3lame',
+        '-b:a',
+        '192k',
+        '-write_xing',
+        '0',
+        '-f',
+        'mp3',
+        '-flush_packets',
+        '1',
+        'pipe:1',
+      ],
+      { stdio: ['pipe', 'pipe', 'pipe'] }
+    );
+
+    this.mp3Encoder = proc;
+    this.mp3FrameRing = [];
+    this.mp3FrameRingBytes = 0;
+
+    // Seed with 1.5s pre-roll PCM so initial MP3 frames flush immediately
+    const preRoll = this.getPreRollPcm(STREAM_SAMPLE_RATE * 4 * 1.5);
+    if (preRoll.length > 0 && proc.stdin.writable) {
+      proc.stdin.write(preRoll);
+    }
+
+    proc.stdout.on('data', (chunk: Buffer) => {
+      this.mp3FrameRing.push(chunk);
+      this.mp3FrameRingBytes += chunk.length;
+      while (this.mp3FrameRingBytes > 24576 && this.mp3FrameRing.length > 1) {
+        const dropped = this.mp3FrameRing.shift();
+        if (dropped) this.mp3FrameRingBytes -= dropped.length;
+      }
+
+      for (const client of this.mp3Clients) {
+        if (client.closed || client.res.destroyed || client.res.writableEnded) {
+          this.mp3Clients.delete(client);
+          continue;
+        }
+        if (client.res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
+          client.res.write(chunk);
+        }
+      }
+    });
+
+    proc.stderr.on('data', (errBuf: Buffer) => {
+      const msg = errBuf.toString().trim();
+      if (msg) {
+        console.warn(`[Stream MP3 ${this.stationId}] ${msg}`);
+      }
+    });
+
+    proc.on('exit', () => {
+      if (this.mp3Encoder === proc) {
+        this.mp3Encoder = null;
+      }
+    });
+  }
+
+  private scheduleMp3IdleCheck() {
+    if (this.mp3Clients.size > 0 || this.mp3IdleTimer) return;
+    this.mp3IdleTimer = setTimeout(() => {
+      this.mp3IdleTimer = null;
+      if (this.mp3Clients.size === 0 && this.mp3Encoder && !this.mp3Encoder.killed) {
+        try {
+          this.mp3Encoder.stdin.end();
+          this.mp3Encoder.kill('SIGTERM');
+        } catch {
+          // Ignore shutdown errors
+        }
+        this.mp3Encoder = null;
+        this.mp3FrameRing = [];
+        this.mp3FrameRingBytes = 0;
+      }
+    }, 8000);
+  }
+
+  public attachHttpClient(
+    req: Request,
+    res: Response,
+    format: StreamFormat,
+    stationName: string,
+    genreLabel: string
+  ) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('icy-name', `${stationName} · Aetheris Hybrid Radio`);
+    res.setHeader('icy-genre', genreLabel);
+    res.setHeader('icy-sr', String(STREAM_SAMPLE_RATE));
+    res.setHeader('X-Aetheris-Station', this.stationId);
+    res.setHeader('X-Aetheris-Patch', this.activeDeck.patch.title);
+
+    if (format === 'wav') {
+      res.status(200);
+      res.setHeader('Content-Type', 'audio/wav');
+      res.write(createStreamingWavHeader());
+      const preRoll = this.getPreRollPcm(STREAM_SAMPLE_RATE * 4 * 1.2);
+      if (preRoll.length > 0) res.write(preRoll);
+
+      const client: HttpWavClient = { res, closed: false };
+      this.wavClients.add(client);
+      req.on('close', () => {
+        client.closed = true;
+        this.wavClients.delete(client);
+      });
+      return;
+    }
+
+    if (format === 'ogg') {
+      res.status(200);
+      res.setHeader('Content-Type', 'audio/ogg');
+      res.setHeader('icy-br', '128');
+
+      const proc = spawn(
+        'ffmpeg',
+        [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-f',
+          's16le',
+          '-ar',
+          String(STREAM_SAMPLE_RATE),
+          '-ac',
+          String(STREAM_CHANNELS),
+          '-i',
+          'pipe:0',
+          '-c:a',
+          'libopus',
+          '-b:a',
+          '128k',
+          '-f',
+          'ogg',
+          '-page_duration',
+          '40000',
+          '-flush_packets',
+          '1',
+          'pipe:1',
+        ],
+        { stdio: ['pipe', 'pipe', 'pipe'] }
+      );
+
+      const oggClient = { res, proc, closed: false };
+      this.oggClients.add(oggClient);
+
+      const preRoll = this.getPreRollPcm(STREAM_SAMPLE_RATE * 4 * 1.2);
+      if (preRoll.length > 0 && proc.stdin.writable) {
+        proc.stdin.write(preRoll);
+      }
+
+      proc.stdout.on('data', (chunk: Buffer) => {
+        if (!oggClient.closed && !res.destroyed && res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
+          res.write(chunk);
+        }
+      });
+
+      const cleanup = () => {
+        if (oggClient.closed) return;
+        oggClient.closed = true;
+        this.oggClients.delete(oggClient);
+        try {
+          proc.stdin.end();
+          proc.kill('SIGTERM');
+        } catch {
+          // Ignore
+        }
+      };
+
+      req.on('close', cleanup);
+      proc.on('exit', cleanup);
+      return;
+    }
+
+    // Default: MP3 (192kbps CBR via shared station ffmpeg encoder)
+    res.status(200);
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('icy-br', '192');
+
+    this.ensureMp3Encoder();
+    const client: HttpEncodedClient = { res, closed: false };
+
+    if (this.mp3FrameRing.length > 0) {
+      const merged = Buffer.concat(this.mp3FrameRing);
+      // Align start to MP3 sync header (0xFF 0xE0+)
+      let syncIdx = 0;
+      for (let i = 0; i < merged.length - 1; i++) {
+        if (merged[i] === 0xff && (merged[i + 1] & 0xe0) === 0xe0) {
+          syncIdx = i;
+          break;
+        }
+      }
+      if (syncIdx < merged.length) {
+        res.write(merged.subarray(syncIdx));
+      }
+    }
+
+    this.mp3Clients.add(client);
+    req.on('close', () => {
+      client.closed = true;
+      this.mp3Clients.delete(client);
+      this.scheduleMp3IdleCheck();
+    });
+  }
+
+  public getHttpListenerCount(): number {
+    return this.wavClients.size + this.mp3Clients.size + this.oggClients.size;
+  }
+
+  public getTelemetry(): StationStreamTelemetry {
+    const step64 = this.activeDeck.currentStep64;
+    return {
+      stationId: this.stationId,
+      sampleRate: STREAM_SAMPLE_RATE,
+      channels: STREAM_CHANNELS,
+      patchId: this.activeDeck.patch.id,
+      patchTitle: this.activeDeck.patch.title,
+      bpm: this.activeDeck.patch.bpm,
+      rmsDb: this.lastRmsDb,
+      peakDb: this.lastPeakDb,
+      activeHttpListeners: this.getHttpListenerCount(),
+      totalSecondsRendered: Math.floor(this.totalSamplesRendered / STREAM_SAMPLE_RATE),
+      crossfading: this.crossfadeRemaining > 0,
+      voiceActive: this.voiceQueue.length > 0,
+      mp3EncoderActive: Boolean(this.mp3Encoder && !this.mp3Encoder.killed),
+      oggEncoderActive: this.oggClients.size > 0,
+      bar: Math.floor(step64 / 16) % 4,
+      step: step64 % 16,
+      lastComposedAt: this.lastComposedAt,
+    };
+  }
+}
+
+export class AudioStreamPipeline {
+  private channels: Record<StationGenre, StationStreamChannel>;
+  private running = false;
+  private timer: NodeJS.Timeout | null = null;
+  private nextTickMs = 0;
+
+  private readonly scratchAL = new Float32Array(BLOCK_FRAMES);
+  private readonly scratchAR = new Float32Array(BLOCK_FRAMES);
+  private readonly scratchBL = new Float32Array(BLOCK_FRAMES);
+  private readonly scratchBR = new Float32Array(BLOCK_FRAMES);
+
+  constructor(initialPatches: Record<StationGenre, SynthPatch>) {
+    this.channels = {
+      witchhouse: new StationStreamChannel('witchhouse', initialPatches.witchhouse),
+      wave: new StationStreamChannel('wave', initialPatches.wave),
+      future_garage: new StationStreamChannel('future_garage', initialPatches.future_garage),
+      progressive_trance: new StationStreamChannel(
+        'progressive_trance',
+        initialPatches.progressive_trance
+      ),
+    };
+  }
+
+  public start() {
+    if (this.running) return;
+    this.running = true;
+    this.nextTickMs = Date.now();
+    this.scheduleNextTick();
+  }
+
+  private scheduleNextTick() {
+    if (!this.running) return;
+    const now = Date.now();
+    let ticksDue = 0;
+    while (this.nextTickMs <= now && ticksDue < 2) {
+      this.channels.witchhouse.tickBlock(
+        this.scratchAL,
+        this.scratchAR,
+        this.scratchBL,
+        this.scratchBR
+      );
+      this.channels.wave.tickBlock(
+        this.scratchAL,
+        this.scratchAR,
+        this.scratchBL,
+        this.scratchBR
+      );
+      this.channels.future_garage.tickBlock(
+        this.scratchAL,
+        this.scratchAR,
+        this.scratchBL,
+        this.scratchBR
+      );
+      this.channels.progressive_trance.tickBlock(
+        this.scratchAL,
+        this.scratchAR,
+        this.scratchBL,
+        this.scratchBR
+      );
+      this.nextTickMs += BLOCK_MS;
+      ticksDue += 1;
+    }
+
+    if (now - this.nextTickMs > BLOCK_MS * 4) {
+      this.nextTickMs = now + BLOCK_MS;
+    }
+
+    const delayMs = Math.max(4, this.nextTickMs - Date.now());
+    this.timer = setTimeout(() => this.scheduleNextTick(), delayMs);
+  }
+
+  public updateStationPatch(stationId: StationGenre, patch: SynthPatch) {
+    this.channels[stationId]?.updatePatch(patch);
+  }
+
+  public enqueueHostVoice(
+    stationId: StationGenre,
+    audioBase64: string,
+    audioMimeType: string
+  ) {
+    this.channels[stationId]?.enqueueHostVoice(audioBase64, audioMimeType);
+  }
+
+  public attachHttpStream(
+    stationId: StationGenre,
+    req: Request,
+    res: Response,
+    format: StreamFormat,
+    stationName: string,
+    genreLabel: string
+  ) {
+    this.channels[stationId].attachHttpClient(req, res, format, stationName, genreLabel);
+  }
+
+  public getTotalHttpListeners(): number {
+    return (
+      this.channels.witchhouse.getHttpListenerCount() +
+      this.channels.wave.getHttpListenerCount() +
+      this.channels.future_garage.getHttpListenerCount() +
+      this.channels.progressive_trance.getHttpListenerCount()
+    );
+  }
+
+  public getHttpListenerCounts(): Record<StationGenre, number> {
+    return {
+      witchhouse: this.channels.witchhouse.getHttpListenerCount(),
+      wave: this.channels.wave.getHttpListenerCount(),
+      future_garage: this.channels.future_garage.getHttpListenerCount(),
+      progressive_trance: this.channels.progressive_trance.getHttpListenerCount(),
+    };
+  }
+
+  public getTelemetryMap(): Record<StationGenre, StationStreamTelemetry> {
+    return {
+      witchhouse: this.channels.witchhouse.getTelemetry(),
+      wave: this.channels.wave.getTelemetry(),
+      future_garage: this.channels.future_garage.getTelemetry(),
+      progressive_trance: this.channels.progressive_trance.getTelemetry(),
+    };
+  }
+}

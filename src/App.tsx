@@ -22,6 +22,7 @@ import {
   ReactionKind,
   ServerWsEvent,
   StationGenre,
+  StationStreamTelemetry,
   StemMixerState,
   SynthPatch,
   WorldRegionId,
@@ -115,6 +116,10 @@ export default function App() {
       return true;
     }
   });
+  const [streamTelemetry, setStreamTelemetry] = useState<Record<
+    StationGenre,
+    StationStreamTelemetry
+  > | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const activeStationRef = useRef<StationGenre>(activeStationId);
@@ -274,6 +279,11 @@ export default function App() {
           }
           b2bTimerRef.current = window.setTimeout(() => setB2bNotice(null), 4000);
         }
+        return;
+      }
+
+      if (event.type === 'stream:telemetry') {
+        setStreamTelemetry(event.payload.stations);
         return;
       }
 
@@ -525,6 +535,14 @@ export default function App() {
     await synthEngine.start(activeStationId, st.currentPatch, st.trackStartedAt);
     setIsAudioActive(true);
   }, [collective, isAudioActive, activeStationId]);
+
+  const handleStopLocalSynth = useCallback(() => {
+    if (!isAudioActive) return;
+    synthEngine.stop();
+    setIsAudioActive(false);
+    setIsSpeaking(false);
+    setAuditioningEntry(null);
+  }, [isAudioActive]);
 
   const handleSelectStation = useCallback(
     (stationId: StationGenre) => {
@@ -993,6 +1011,9 @@ export default function App() {
             b2bNotice={b2bNotice}
             onSendReaction={handleSendReaction}
             onUpdateAutoDj={handleUpdateAutoDj}
+            streamTelemetry={streamTelemetry}
+            onStopLocalSynth={handleStopLocalSynth}
+            masterVolume={masterVolume}
           />
         ) : activeTab === 'synth' ? (
           <SynthStudioView

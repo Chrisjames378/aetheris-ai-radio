@@ -20,6 +20,10 @@ import {
   synthesizeRadioDialogueAudio,
 } from './server/geminiOrchestrator.ts';
 import {
+  AudioStreamPipeline,
+  StreamFormat,
+} from './server/audioStreamPipeline.ts';
+import {
   loadPersistedCollective,
   savePersistedCollective,
 } from './server/persistence.ts';
@@ -104,6 +108,7 @@ class BroadcastEngine {
   };
   private lastB2bBroadcastAt = new Map<string, number>();
   private autoDjStepCounter = 0;
+  public streamPipeline!: AudioStreamPipeline;
   private stationHealthStats: Record<
     StationGenre,
     {
@@ -229,6 +234,7 @@ class BroadcastEngine {
       console.log(
         `Restored collective state from disk (${this.totalCyclesCompleted} cycles completed).`
       );
+      this.initStreamPipeline();
       return;
     }
 
@@ -449,6 +455,16 @@ class BroadcastEngine {
       },
     ];
     this.persistState();
+    this.initStreamPipeline();
+  }
+
+  private initStreamPipeline() {
+    this.streamPipeline = new AudioStreamPipeline({
+      witchhouse: this.stations.witchhouse.currentPatch,
+      wave: this.stations.wave.currentPatch,
+      future_garage: this.stations.future_garage.currentPatch,
+      progressive_trance: this.stations.progressive_trance.currentPatch,
+    });
   }
 
   private persistState() {
@@ -626,6 +642,13 @@ class BroadcastEngine {
       regionId: 'north_america',
     });
     this.sendToClient(ws, { type: 'state:init', payload: this.getSnapshot() });
+    this.sendToClient(ws, {
+      type: 'stream:telemetry',
+      payload: {
+        stations: this.streamPipeline.getTelemetryMap(),
+        serverEpochMs: Date.now(),
+      },
+    });
     this.broadcastListeners();
   }
 
@@ -776,6 +799,7 @@ class BroadcastEngine {
       station.currentTopic = result.topic;
       station.currentTrackVotes = { up: 0, down: 0 };
       station.trackStartedAt = Date.now();
+      this.streamPipeline.updateStationPatch(stationId, result.patch);
 
       this.broadcastAll({
         type: 'station:patch_updated',
@@ -824,6 +848,13 @@ class BroadcastEngine {
       let audioData: { audioBase64: string; audioMimeType: string } | null = null;
       try {
         audioData = await synthesizeRadioDialogueAudio(station, result.dialogueLines);
+        if (audioData) {
+          this.streamPipeline.enqueueHostVoice(
+            stationId,
+            audioData.audioBase64,
+            audioData.audioMimeType
+          );
+        }
       } catch (ttsErr) {
         console.warn(
           `TTS synthesis skipped on ${stationId}:`,
@@ -931,6 +962,13 @@ class BroadcastEngine {
       let audioData: { audioBase64: string; audioMimeType: string } | null = null;
       try {
         audioData = await synthesizeRadioDialogueAudio(station, dialogue.lines);
+        if (audioData) {
+          this.streamPipeline.enqueueHostVoice(
+            stationId,
+            audioData.audioBase64,
+            audioData.audioMimeType
+          );
+        }
       } catch (ttsErr) {
         console.warn(
           `TTS chat reply skipped on ${stationId}:`,
@@ -1148,6 +1186,8 @@ class BroadcastEngine {
         : station.currentPatch.spatial,
     };
 
+    this.streamPipeline.updateStationPatch(stationId, station.currentPatch);
+
     this.broadcastAll({
       type: 'station:patch_updated',
       payload: {
@@ -1327,18 +1367,36 @@ class BroadcastEngine {
   }
 
   public startAutonomousLoop() {
-    // Auto-DJ bar-aligned harmonic drift loop
+    this.streamPipeline.start();
+
+    // Broadcast live server-stream telemetry at 1 Hz to connected UI sessions
     setInterval(() => {
-      this.runAutoDjTick();
+      if (this.clients.size === 0) return;
+      this.broadcastAll({
+        type: 'stream:telemetry',
+        payload: {
+          stations: this.streamPipeline.getTelemetryMap(),
+          serverEpochMs: Date.now(),
+        },
+      });
+    }, 1000);
+
+    // Auto-DJ bar-aligned harmonic drift loop (runs when WS or HTTP stream listeners are active)
+    setInterval(() => {
+      if (this.clients.size > 0 || this.streamPipeline.getTotalHttpListeners() > 0) {
+        this.runAutoDjTick();
+      }
     }, 3000);
 
-    // Runs 24/7 with quota-aware cadence: every 4 min with live listeners, every 30 min when idle
+    // Runs 24/7 with quota-aware cadence: every 2.5 min with live/stream listeners, every 20 min when idle
     setInterval(() => {
       if (!process.env.GEMINI_API_KEY) return;
       const now = Date.now();
       if (now < this.quotaCooldownUntil) return;
 
-      const baseCadenceMs = this.clients.size > 0 ? 240000 : 1800000;
+      const totalListeners =
+        this.clients.size + this.streamPipeline.getTotalHttpListeners();
+      const baseCadenceMs = totalListeners > 0 ? 150000 : 1200000;
       const backoffMs =
         this.consecutiveLoopErrors > 0
           ? Math.min(3600000, baseCadenceMs * Math.pow(2, this.consecutiveLoopErrors))
@@ -1346,9 +1404,12 @@ class BroadcastEngine {
       if (now - this.lastAutoRunAt < backoffMs) return;
       this.lastAutoRunAt = now;
 
-      const counts = this.getStationCounts();
-      const activeGenres = ALL_GENRES.filter((g) => counts[g] > 0);
-      // Prioritize stations with live listeners first, otherwise rotate through all 4 stations 24/7
+      const wsCounts = this.getStationCounts();
+      const httpCounts = this.streamPipeline.getHttpListenerCounts();
+      const activeGenres = ALL_GENRES.filter(
+        (g) => wsCounts[g] + httpCounts[g] > 0
+      );
+      // Prioritize stations with live WebSocket or HTTP stream listeners first, otherwise rotate through all 4 stations 24/7
       const targetGenre =
         activeGenres.length > 0 && this.autoRotationIndex % 2 === 0
           ? activeGenres[this.autoRotationIndex % activeGenres.length]
@@ -1538,6 +1599,90 @@ async function startServer() {
     res.json({ ok: true, votes: result.votes });
   });
 
+  // Live Server-Rendered Radio Streaming Endpoints (MP3 / Ogg Opus / Streaming WAV)
+  app.get('/api/streams/status', (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const proto =
+      (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+    const host = req.get('host') || `localhost:${PORT}`;
+    const origin = `${proto}://${host}`;
+    const telemetry = engine.streamPipeline.getTelemetryMap();
+
+    res.json({
+      ok: true,
+      serverEpochMs: Date.now(),
+      totalHttpListeners: engine.streamPipeline.getTotalHttpListeners(),
+      stations: ALL_GENRES.map((genre) => {
+        const st = engine.stations[genre];
+        return {
+          ...telemetry[genre],
+          name: st.name,
+          frequency: st.frequency,
+          genreLabel: st.genreLabel,
+          isSynthesizing: st.isSynthesizing,
+          urls: {
+            mp3: `${origin}/api/stream/${genre}.mp3`,
+            ogg: `${origin}/api/stream/${genre}.ogg`,
+            wav: `${origin}/api/stream/${genre}.wav`,
+            m3u: `${origin}/api/stream/${genre}/playlist.m3u`,
+          },
+        };
+      }),
+    });
+  });
+
+  app.get('/api/stream/:stationId/playlist.m3u', (req, res) => {
+    const rawId = req.params.stationId as StationGenre;
+    if (!ALL_GENRES.includes(rawId)) {
+      res.status(404).send('Unknown radio station.');
+      return;
+    }
+    const formatParam = String(req.query.format || 'mp3').toLowerCase();
+    const ext: StreamFormat =
+      formatParam === 'ogg' ? 'ogg' : formatParam === 'wav' ? 'wav' : 'mp3';
+    const proto =
+      (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+    const host = req.get('host') || `localhost:${PORT}`;
+    const station = engine.stations[rawId];
+    const streamUrl = `${proto}://${host}/api/stream/${rawId}.${ext}`;
+
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', 'audio/x-mpegurl; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="aetheris-${rawId}.m3u"`
+    );
+    res.send(
+      `#EXTM3U\n#EXTINF:-1,${station.name} (${station.frequency}) - ${station.genreLabel}\n${streamUrl}\n`
+    );
+  });
+
+  app.get('/api/stream/:stationSlug', (req, res) => {
+    const slug = String(req.params.stationSlug || '');
+    const extMatch = slug.match(/^([a-z_]+)\.(mp3|ogg|wav)$/i);
+    const stationId = (extMatch ? extMatch[1] : slug) as StationGenre;
+    if (!ALL_GENRES.includes(stationId)) {
+      res.status(404).json({ error: 'Unknown radio station stream endpoint.' });
+      return;
+    }
+
+    const queryFmt = String(req.query.format || '').toLowerCase();
+    const extFmt = extMatch?.[2]?.toLowerCase();
+    const chosenFmt = extFmt || queryFmt || 'mp3';
+    const format: StreamFormat =
+      chosenFmt === 'ogg' ? 'ogg' : chosenFmt === 'wav' ? 'wav' : 'mp3';
+
+    const station = engine.stations[stationId];
+    engine.streamPipeline.attachHttpStream(
+      stationId,
+      req,
+      res,
+      format,
+      station.name,
+      station.genreLabel
+    );
+  });
+
   // Cloud Vault Server discovery & state export endpoints (CORS-enabled)
   app.options('/api/cloud-vault/*', (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -1587,6 +1732,10 @@ async function startServer() {
         export: `${origin}/api/cloud-vault/export`,
         state: `${origin}/api/state`,
         models: `${origin}/api/models`,
+        streamsStatus: `${origin}/api/streams/status`,
+        liveStreamMp3: `${origin}/api/stream/:stationId.mp3`,
+        liveStreamOgg: `${origin}/api/stream/:stationId.ogg`,
+        liveStreamWav: `${origin}/api/stream/:stationId.wav`,
         evolve: `${origin}/api/stations/:stationId/evolve`,
         ws: `${proto === 'https' ? 'wss' : 'ws'}://${host}/ws`,
       },
