@@ -9,3 +9,5 @@
 - [ ] Dark immersive visual system with high-contrast instrument-panel styling and subtle reactive motion.
 
 - [x] Add `aetheris.radio@gmail.com` as the clickable public website contact address.
+
+- [x] Add a contact form that forwards visitor messages to `aetheris.radio@gmail.com` through a form relay.

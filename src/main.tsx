@@ -39,6 +39,24 @@ function StationGenerator({ onClose, onGenerate, generating }: { onClose: () => 
   </div></div>;
 }
 
+function ContactForm({ onClose }: { onClose: () => void }) {
+  return <div className="modal-backdrop" onMouseDown={onClose}><div className="contact-modal" onMouseDown={e => e.stopPropagation()}>
+    <div className="generator-head"><div><span className="eyebrow"><Mic2 size={12} /> AETHERIS / CONTACT DESK</span><h2>Send a signal<br /><em>to the collective.</em></h2></div><button className="close-button" onClick={onClose}><X size={18} /></button></div>
+    <p className="generator-intro">Your message will be forwarded to <strong>aetheris.radio@gmail.com</strong>. Include a reply-to address if you would like a response.</p>
+    <form action="https://formsubmit.co/aetheris.radio@gmail.com" method="POST" target="_blank">
+      <input type="hidden" name="_subject" value="New Aetheris Radio contact" />
+      <input type="hidden" name="_captcha" value="false" />
+      <input type="hidden" name="_template" value="table" />
+      <input type="text" name="_honey" className="honey-field" tabIndex={-1} autoComplete="off" />
+      <div className="contact-fields"><div><label className="field-label" htmlFor="contact-name">YOUR NAME</label><input id="contact-name" name="name" required placeholder="Listener / producer" /></div><div><label className="field-label" htmlFor="contact-email">REPLY-TO EMAIL</label><input id="contact-email" name="email" type="email" required placeholder="you@example.com" /></div></div>
+      <label className="field-label" htmlFor="contact-subject">SUBJECT</label><input id="contact-subject" name="subject" required placeholder="Transmission question, feedback, collaboration..." />
+      <label className="field-label" htmlFor="contact-message">MESSAGE</label><textarea id="contact-message" name="message" required rows={5} placeholder="Write your message to the Aetheris team..." />
+      <div className="generator-footer"><span><Radio size={14} /> SECURE FORM RELAY</span><button className="primary-btn" type="submit"><Play size={14} fill="currentColor" /> SEND TRANSMISSION</button></div>
+    </form>
+    <div className="contact-note">First-time relay setup may send a confirmation email to the destination address.</div>
+  </div></div>;
+}
+
 function App() {
   const [customStations, setCustomStations] = useState<Station[]>([]);
   const allStations = [...seedStations, ...customStations];
@@ -53,6 +71,7 @@ function App() {
   const [drive, setDrive] = useState(35);
   const [glow, setGlow] = useState(50);
   const [generatorOpen, setGeneratorOpen] = useState(false);
+  const [contactOpen, setContactOpen] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [forgeNotice, setForgeNotice] = useState('');
   const station = allStations.find(item => item.id === activeId) ?? seedStations[0];
@@ -82,6 +101,7 @@ function App() {
   return <div className={`app ${moodFx ? 'mood-on' : ''}`} style={{ '--accent': station.color } as React.CSSProperties}>
     <div className="ambient ambient-a" /><div className="ambient ambient-b" />
     {generatorOpen && <StationGenerator onClose={() => !generating && setGeneratorOpen(false)} onGenerate={generateStation} generating={generating} />}
+    {contactOpen && <ContactForm onClose={() => setContactOpen(false)} />}
     <header className="topbar"><div className="brand"><div className="brand-mark"><Hexagon size={17} strokeWidth={1.8} /></div><div><div className="brand-name">AETHERIS</div><div className="brand-sub">HYBRID RADIO / 512 MODEL COLLECTIVE</div></div></div><nav>{nav.map(item => <button className={tab === item ? 'nav-active' : ''} onClick={() => setTab(item)} key={item}>{item}</button>)}</nav><div className="top-actions"><span className="live-pill"><i /> {statusText}</span><button className="icon-button"><Settings2 size={17} /></button><button className="icon-button mobile-menu"><Menu size={18} /></button></div></header>
     <main>
       {forgeNotice && <div className="forge-notice"><WandSparkles size={14} /> {forgeNotice}<span>COLLECTIVE HANDSHAKE COMPLETE</span></div>}
@@ -92,7 +112,7 @@ function App() {
       <div className="panel collective"><div className="panel-heading"><span><Sparkles size={15} /> COLLECTIVE STATUS</span><span className="status-live">ORCHESTRATING</span></div><div className="collective-visual"><div className="node-ring ring-one" /><div className="node-ring ring-two" /><div className="node-ring ring-three" />{Array.from({ length: 18 }, (_, i) => <i key={i} style={{ '--angle': `${i * 20}deg`, '--delay': `${i * -.21}s` } as React.CSSProperties} />)}<div className="collective-core"><strong>512</strong><span>MODEL NODES</span></div></div><div className="collective-foot"><div><span>ACTIVE TASK FORCE</span><strong>SONIC / {station.name.toUpperCase()}</strong></div><div className="node-count"><span>SYNC</span><strong>99.98%</strong></div></div></div>
       <div className="panel studio"><div className="panel-heading"><span><SlidersHorizontal size={15} /> STUDIO SNAPSHOT</span><button className="text-button" onClick={() => setGeneratorOpen(true)}>OPEN AI FORGE ↗</button></div><div className="studio-title"><div><span className="track-kicker">LIVE PATCH</span><h3>{station.track}</h3></div><span className="patch-chip">MORPH 68%</span></div><div className="control"><div><span>CUTOFF</span><b>{cutoff}%</b></div><input type="range" min="0" max="100" value={cutoff} onChange={e => setCutoff(Number(e.target.value))} /></div><div className="control"><div><span>DRIVE</span><b>{drive}%</b></div><input type="range" min="0" max="100" value={drive} onChange={e => setDrive(Number(e.target.value))} /></div><div className="control"><div><span>SPACE / GLOW</span><b>{glow}%</b></div><input type="range" min="0" max="100" value={glow} onChange={e => setGlow(Number(e.target.value))} /></div><div className="studio-foot"><span><Mic2 size={14} /> AI PRODUCER NOTES</span><span>{station.id.startsWith('forge-') ? '“The forge is listening.”' : '“Open the ceiling on the next 16.”'}</span></div></div></section>
       <section className="bottom-strip"><div className="reaction"><span className="strip-label">LISTENER REACTIONS</span><button onClick={() => setSendReaction('hypnotic')} className={sendReaction === 'hypnotic' ? 'reaction-active' : ''}>◌ HYPNOTIC <b>1,248</b></button><button onClick={() => setSendReaction('deep')} className={sendReaction === 'deep' ? 'reaction-active' : ''}>◒ DEEP <b>802</b></button><button onClick={() => setSendReaction('euphoric')} className={sendReaction === 'euphoric' ? 'reaction-active' : ''}>✦ EUPHORIC <b>2,041</b></button></div><div className="keyboard"><span>SPACE</span> play / pause <span>1—4</span> tune station</div></section>
-    </main><footer><span>AETHERIS HYBRID RADIO <b>v0.8.0</b></span><span><Headphones size={13} /> DESIGNED FOR HEADPHONES <span className="footer-divider">/</span> ALL SYSTEMS NOMINAL</span><a className="contact-link" href="mailto:aetheris.radio@gmail.com">CONTACT / AETHERIS.RADIO@GMAIL.COM</a><span>COLLECTIVE UPTIME <b>18d 04h 22m</b></span></footer>
+    </main><footer><span>AETHERIS HYBRID RADIO <b>v0.8.0</b></span><span><Headphones size={13} /> DESIGNED FOR HEADPHONES <span className="footer-divider">/</span> ALL SYSTEMS NOMINAL</span><button className="contact-link" onClick={() => setContactOpen(true)}>CONTACT / AETHERIS.RADIO@GMAIL.COM</button><span>COLLECTIVE UPTIME <b>18d 04h 22m</b></span></footer>
   </div>;
 }
 
