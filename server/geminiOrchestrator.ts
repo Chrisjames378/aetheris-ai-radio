@@ -663,7 +663,7 @@ async function retrieveSemanticMemoryMatches(
 }
 
 async function evaluatePatchWithDecisionsApi(
-  v1betaAi: GoogleGenAI,
+  ai: GoogleGenAI,
   station: StationState,
   patch: SynthPatch,
   spec: { bpmRange: [number, number]; swingRange: [number, number]; aesthetic: string }
@@ -706,163 +706,67 @@ async function evaluatePatchWithDecisionsApi(
     },
   };
 
-  const criteria = [
-    'Off-genre: BPM, swing, or rhythmic density clashes with target electronic subgenre.',
-    'Playable: usable timbre, though harmonic density or groove is generic.',
-    'Strong fit: authentic tempo, spectral balance, and phrasing for this station.',
-    'Signature fit: cohesive bass/lead interplay, rich atmosphere, and distinct character.',
-  ];
-
-  const cohesionCriteria = [
-    'Sparse or clashing harmonic voicings with disconnected bass and lead motion.',
-    'Basic harmonic foundation with limited pad voice movement.',
-    'Well-balanced bass anchor, chord progression, and melodic lead contour.',
-    'Deeply expressive modal voice-leading and interlocking bass/lead counterpoint.',
-  ];
-
-  const djMixCriteria = [
-    'Difficult to mix: chaotic tempo/levels, weak sub foundation, or abrupt texture.',
-    'Mixable draft: steady tempo but flat automation or narrow stereo contrast.',
-    'Broadcast-ready: clean sub anchor, smooth 4-bar motion, and clear phrasing cues.',
-    'Headline club/radio blend: cohesive energy arc, wavetable/LFO life, and effortless transitions.',
-  ];
+  const prompt = `Evaluate this radio SynthPatch as an independent audio-production critic.
+Return numeric scores from 0.0 to 1.0, not percentages.
+Assess genre fit against the supplied style and BPM/swing ranges; melodic cohesion across bass, lead and pads; DJ-mix readiness; clipping/headroom safety; 3D spatial separation; and rhythmic dynamic contrast.
+Choose exactly one next focus from: harmonic_depth, rhythmic_pocket, spatial_width, timbral_drive.
+Be conservative: do not claim measured audio properties from metadata alone. Estimate risks from the patch parameters and explicitly treat these as model assessments rather than physical measurements.
+Input:
+${JSON.stringify(payload)}`;
 
   try {
-    const result = await v1betaAi.decisions.create({
-      model: 'gemini-decision-1',
-      input: [{ type: 'text', text: JSON.stringify(payload) }],
-      questions: {
-        genre_fit: {
-          type: 'score',
-          instructions:
-            'Rate how authentically `patch` matches `genreAesthetic`, `targetBpmRange`, and `targetSwingRange`.',
-          criteria,
+    const result = await createInteractionJsonWithFallback(ai, prompt, {
+      task: 'evaluation',
+      thinkingLevel: 'medium',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          genreFitScore: { type: Type.NUMBER },
+          headroomSafeProb: { type: Type.NUMBER },
+          spatialClarityProb: { type: Type.NUMBER },
+          melodicCohesionScore: { type: Type.NUMBER },
+          dynamicContrastProb: { type: Type.NUMBER },
+          djMixReadinessScore: { type: Type.NUMBER },
+          recommendedFocus: { type: Type.STRING },
+          confidence: { type: Type.NUMBER },
         },
-        melodic_cohesion: {
-          type: 'score',
-          instructions:
-            'Evaluate harmonic and melodic interplay across `activeBassNotes`, `activeLeadNotes`, `padChordCount`, and `detuneCents`.',
-          criteria: cohesionCriteria,
-        },
-        dj_mix_readiness: {
-          type: 'score',
-          instructions:
-            'Rate how ready `patch` is for autonomous AI DJ radio mixing given `bpm`, `subLevel`, `wavetableIndex`, `activeLfoRoutes`, `automationLanes`, and `reverbMix`.',
-          criteria: djMixCriteria,
-        },
-        headroom_safe: {
-          type: 'noul',
-          instructions:
-            'Does `patch` avoid harsh clipping or sub-bass muddiness given `subLevel`, `drive`, `reverbMix`, `filterCutoffHz`, and `filterResonance`?',
-          criteria: {
-            true_description:
-              'Balanced levels with controlled drive, moderate resonance, and clean low-end headroom.',
-            false_description:
-              'Excessive simultaneous drive, resonance, and reverb likely causing mud or distortion.',
-          },
-        },
-        spatial_clarity: {
-          type: 'noul',
-          instructions:
-            'Does `spatial` maintain center-focused low-end (`drums`, `bass`) while giving `lead` and `pad` clear 3D HRTF stereo depth?',
-          criteria: {
-            true_description:
-              'Drums/bass stay centered and grounded while lead/pad occupy distinct 3D stereo coordinates.',
-            false_description:
-              'Drums/bass drift too far off-center or all stems collapse into the exact same point.',
-          },
-        },
-        dynamic_contrast: {
-          type: 'noul',
-          instructions:
-            'Does `patch` deliver strong rhythmic transient contrast across `activeKickSteps`, `activeSnareSteps`, `activeHatSteps`, and `lfoDepth` without overcrowding every 16th step?',
-          criteria: {
-            true_description:
-              'Groove breathes with punchy kick/snare pockets, articulate hi-hats, and dynamic filter sweep room.',
-            false_description:
-              'Over-dense or flat step pattern with weak rhythmic contrast or stifled filter movement.',
-          },
-        },
-        next_focus: {
-          type: 'choice',
-          instructions:
-            'Which synthesis dimension offers the highest acoustic gain for the next evolutionary cycle?',
-          criteria: {
-            harmonic_depth: 'Evolve chord voicings, lead intervals, or melodic contour.',
-            rhythmic_pocket: 'Refine kick/snare/hat syncopation, swing, and groove density.',
-            spatial_width: 'Enhance 3D panning motion, stereo detune, or reverb/delay space.',
-            timbral_drive: 'Adjust filter cutoff sweeps, wavetable index, or LFO modulation.',
-          },
-        },
+        required: [
+          'genreFitScore',
+          'headroomSafeProb',
+          'spatialClarityProb',
+          'melodicCohesionScore',
+          'dynamicContrastProb',
+          'djMixReadinessScore',
+          'recommendedFocus',
+          'confidence',
+        ],
       },
     });
-
-    const genreFit = result.answers?.genre_fit;
-    const melodicCohesion = result.answers?.melodic_cohesion;
-    const djMixReadiness = result.answers?.dj_mix_readiness;
-    const headroomSafe = result.answers?.headroom_safe;
-    const spatialClarity = result.answers?.spatial_clarity;
-    const dynamicContrast = result.answers?.dynamic_contrast;
-    const nextFocus = result.answers?.next_focus;
-
-    if (
-      genreFit?.type !== 'score' ||
-      headroomSafe?.type !== 'noul' ||
-      nextFocus?.type !== 'choice'
-    ) {
-      return undefined;
-    }
-
+    const parsed = JSON.parse(result.rawText) as Record<string, unknown>;
+    const score = (key: string, fallback = 0.5) => {
+      const value = Number(parsed[key]);
+      return Number.isFinite(value) ? Number(clamp(value, 0, 1).toFixed(3)) : fallback;
+    };
+    const focus = String(parsed.recommendedFocus ?? 'timbral_drive');
     const focusLabels: Record<string, string> = {
       harmonic_depth: 'Harmonic Depth',
       rhythmic_pocket: 'Rhythmic Pocket',
       spatial_width: 'Spatial 3D Width',
       timbral_drive: 'Timbral & Wavetable Motion',
     };
-
-    const melodicScore =
-      melodicCohesion?.type === 'score'
-        ? Number((melodicCohesion.score / (cohesionCriteria.length - 1)).toFixed(3))
-        : undefined;
-    const djMixScore =
-      djMixReadiness?.type === 'score'
-        ? Number((djMixReadiness.score / (djMixCriteria.length - 1)).toFixed(3))
-        : undefined;
-    const spatialProb =
-      spatialClarity?.type === 'noul'
-        ? Number(spatialClarity.noul.toFixed(3))
-        : undefined;
-    const dynamicProb =
-      dynamicContrast?.type === 'noul'
-        ? Number(dynamicContrast.noul.toFixed(3))
-        : undefined;
-
-    const confidences = [
-      genreFit.confidence,
-      headroomSafe.confidence,
-      nextFocus.confidence,
-      melodicCohesion?.type === 'score' ? melodicCohesion.confidence : undefined,
-      djMixReadiness?.type === 'score' ? djMixReadiness.confidence : undefined,
-      dynamicContrast?.type === 'noul' ? dynamicContrast.confidence : undefined,
-    ].filter((c): c is number => typeof c === 'number');
-
     return {
-      modelUsed: 'gemini-decision-1',
-      genreFitScore: Number((genreFit.score / (criteria.length - 1)).toFixed(3)),
-      headroomSafeProb: Number(headroomSafe.noul.toFixed(3)),
-      ...(spatialProb !== undefined ? { spatialClarityProb: spatialProb } : {}),
-      ...(melodicScore !== undefined ? { melodicCohesionScore: melodicScore } : {}),
-      ...(dynamicProb !== undefined ? { dynamicContrastProb: dynamicProb } : {}),
-      ...(djMixScore !== undefined ? { djMixReadinessScore: djMixScore } : {}),
-      recommendedFocus: focusLabels[nextFocus.choice] ?? nextFocus.choice,
-      confidence: Number(
-        (
-          confidences.reduce((sum, c) => sum + c, 0) / Math.max(1, confidences.length)
-        ).toFixed(3)
-      ),
+      modelUsed: result.modelUsed,
+      genreFitScore: score('genreFitScore'),
+      headroomSafeProb: score('headroomSafeProb'),
+      spatialClarityProb: score('spatialClarityProb'),
+      melodicCohesionScore: score('melodicCohesionScore'),
+      dynamicContrastProb: score('dynamicContrastProb'),
+      djMixReadinessScore: score('djMixReadinessScore'),
+      recommendedFocus: focusLabels[focus] ?? focusLabels.timbral_drive,
+      confidence: score('confidence'),
     };
   } catch (err) {
-    console.warn('Decisions API evaluation skipped:', parseGeminiError(err).message);
+    console.warn('Model-based patch evaluation skipped:', parseGeminiError(err).message);
     return undefined;
   }
 }
@@ -1432,7 +1336,7 @@ Generate a complete collaborative multi-cluster track production where all 6 spe
 
   let finalPatch = patch;
   let decisionEvaluation = await evaluatePatchWithDecisionsApi(
-    v1betaAi,
+    ai,
     station,
     finalPatch,
     spec
@@ -1656,7 +1560,7 @@ Resolve cluster dissent by refining mix balance, filter headroom, wavetable harm
         synergyBoost: 0.11,
       });
 
-      const reEval = await evaluatePatchWithDecisionsApi(v1betaAi, station, finalPatch, spec);
+      const reEval = await evaluatePatchWithDecisionsApi(ai, station, finalPatch, spec);
       if (reEval) {
         decisionEvaluation = reEval;
       }
@@ -2596,9 +2500,9 @@ Design the complete new electronic music radio station:
     foundingRationale,
   };
 
-  // Validate with gemini-decision-1 & evaluate cluster consensus
+  // Run an independent routed Gemini critic pass, then evaluate cluster consensus
   const decisionEvaluation = await evaluatePatchWithDecisionsApi(
-    v1betaAi,
+    ai,
     stationState,
     initialPatch,
     genreSpec
