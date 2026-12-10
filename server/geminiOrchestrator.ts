@@ -32,6 +32,15 @@ import {
   sanitizeStemSpatial,
 } from '../src/audio/spatialConfig.ts';
 import { SwarmSuperintendent } from './swarmSuperintendent.ts';
+import {
+  AiTask,
+  coolDownModel,
+  getAiModelTelemetry,
+  getModelRoute,
+  isModelTemporarilyUnavailable,
+  recordModelAttempt,
+  resolveThinkingLevel,
+} from './modelRouter.ts';
 
 let cachedApiKey = '';
 let cachedDefaultAi: GoogleGenAI | null = null;
@@ -84,7 +93,7 @@ function cosineSimilarity(a: number[], b: number[]): number {
   return denom > 0 ? dot / denom : 0;
 }
 
-let hydrogenQuotaBlockedUntil = 0;
+
 
 export interface ParsedGeminiError {
   statusCode: number;
@@ -228,135 +237,151 @@ async function createInteractionJsonWithFallback(
   ai: GoogleGenAI,
   input: string,
   config: {
+    task?: AiTask;
     systemInstruction?: string;
     responseSchema: Record<string, unknown>;
     previousInteractionId?: string;
-    thinkingLevel?: 'low' | 'medium' | 'high' | 'xhigh';
+    thinkingLevel?: 'low' | 'medium' | 'high' | 'xhigh' | 'minimal';
   }
 ): Promise<InteractionJsonResult> {
-  const now = Date.now();
-  const tryHydrogenFirst = now >= hydrogenQuotaBlockedUntil;
-  const thinkingLevel = config.thinkingLevel ?? 'xhigh';
+  const task = config.task ?? 'composition';
+  const route = getModelRoute(task);
+  const requestedThinking = config.thinkingLevel ?? route.thinkingLevel;
+  const modelCandidates = [route.primary, ...route.fallbacks];
+  let lastError: unknown = null;
 
-  const invokeInteraction = async (
-    model: string,
-    useThinking: 'low' | 'medium' | 'high' | 'xhigh' | 'minimal',
-    prevId?: string
-  ) => {
-    return ai.interactions.create({
-      model,
-      input,
-      ...(config.systemInstruction ? { system_instruction: config.systemInstruction } : {}),
-      ...(prevId ? { previous_interaction_id: prevId } : {}),
-      response_format: config.responseSchema,
-      generation_config: {
-        max_output_tokens: 65536,
-        thinking_level: useThinking as 'low' | 'medium' | 'high' | 'minimal',
-      },
-    });
-  };
+  for (const model of modelCandidates) {
+    const modelThinking = resolveThinkingLevel(model, requestedThinking);
+    const maxOutputTokens =
+      model.includes('gemini-4-carbon') || model.includes('gemini-4-argon')
+        ? 32768
+        : 65536;
+    const invokeInteraction = (previousId?: string) =>
+      ai.interactions.create({
+        model,
+        input,
+        ...(config.systemInstruction ? { system_instruction: config.systemInstruction } : {}),
+        ...(previousId ? { previous_interaction_id: previousId } : {}),
+        response_format: config.responseSchema,
+        generation_config: {
+          max_output_tokens: maxOutputTokens,
+          thinking_level: modelThinking as 'low' | 'medium' | 'high' | 'xhigh' | 'minimal',
+        },
+      });
 
-  if (tryHydrogenFirst) {
-    try {
-      const interaction = await invokeInteraction(
-        'gemini-4-hydrogen',
-        thinkingLevel,
-        config.previousInteractionId
-      );
-      const extracted = extractInteractionOutput(interaction as never);
-      return {
-        ...extracted,
-        interactionId: interaction.id,
-        modelUsed: 'gemini-4-hydrogen',
-        thinkingLevelUsed: thinkingLevel,
-      };
-    } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : String(err || '');
-      // If xhigh is rejected by upstream endpoint, gracefully step down to high
-      if (
-        thinkingLevel === 'xhigh' &&
-        (rawMsg.includes('400') ||
-          rawMsg.includes('INVALID_ARGUMENT') ||
-          rawMsg.toLowerCase().includes('thinking'))
-      ) {
+    const telemetry = getAiModelTelemetry().models.find((entry) => entry.modelId === model);
+    if (telemetry?.cooldownUntil) continue;
+
+    let usedPreviousId = Boolean(config.previousInteractionId && model === route.primary);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const startedAt = Date.now();
+      try {
+        let interaction;
         try {
-          const retryHigh = await invokeInteraction(
-            'gemini-4-hydrogen',
-            'high',
-            config.previousInteractionId
+          interaction = await invokeInteraction(
+            usedPreviousId ? config.previousInteractionId : undefined
           );
-          const extracted = extractInteractionOutput(retryHigh as never);
-          return {
-            ...extracted,
-            interactionId: retryHigh.id,
-            modelUsed: 'gemini-4-hydrogen',
-            thinkingLevelUsed: 'high',
-          };
-        } catch {
-          // Fall through to normal error handling
-        }
-      }
-
-      // If previous_interaction_id expired or is invalid, retry once without chaining
-      if (
-        config.previousInteractionId &&
-        (rawMsg.includes('404') ||
-          rawMsg.includes('NOT_FOUND') ||
-          rawMsg.toLowerCase().includes('previous_interaction'))
-      ) {
-        try {
-          const retryFresh = await invokeInteraction('gemini-4-hydrogen', 'high');
-          const extracted = extractInteractionOutput(retryFresh as never);
-          return {
-            ...extracted,
-            interactionId: retryFresh.id,
-            modelUsed: 'gemini-4-hydrogen',
-            thinkingLevelUsed: 'high',
-          };
-        } catch (retryErr) {
-          const parsedRetry = parseGeminiError(retryErr);
-          if (!parsedRetry.isQuotaExhausted && !parsedRetry.isTransientUnavailable) {
-            throw retryErr;
+        } catch (firstError) {
+          const message = firstError instanceof Error ? firstError.message : String(firstError);
+          if (usedPreviousId && /previous_interaction|interaction.*(expired|not found)/i.test(message)) {
+            usedPreviousId = false;
+            interaction = await invokeInteraction();
+          } else {
+            throw firstError;
           }
         }
-      }
 
-      const parsed = parseGeminiError(err);
-      if (!parsed.isQuotaExhausted && !parsed.isTransientUnavailable) {
+        recordModelAttempt(model, task, 'success', Date.now() - startedAt);
+        return {
+          ...extractInteractionOutput(interaction as never),
+          interactionId: interaction.id,
+          modelUsed: model,
+          thinkingLevelUsed: modelThinking,
+        };
+      } catch (err) {
+        lastError = err;
+        recordModelAttempt(model, task, 'failure', Date.now() - startedAt, parseGeminiError(err).message);
+        const parsed = parseGeminiError(err);
+        const modelMissing = isModelTemporarilyUnavailable(err);
+
+        if (parsed.isQuotaExhausted) {
+          const cooldownMs = Math.min(
+            60 * 60 * 1000,
+            Math.max(5 * 60 * 1000, parsed.retryAfterMs ?? 15 * 60 * 1000)
+          );
+          coolDownModel(model, cooldownMs, 'Quota exhausted; temporarily routing to fallback model.');
+          console.warn(`[AI router] ${task}: ${model} quota exhausted; trying next model.`);
+          break;
+        }
+
+        if (parsed.isTransientUnavailable) {
+          coolDownModel(model, 90 * 1000, 'Temporary provider/model outage.');
+          if (attempt === 0) {
+            await sleep(500);
+            continue;
+          }
+          console.warn(`[AI router] ${task}: ${model} unavailable; trying next model.`);
+          break;
+        }
+
+        if (modelMissing) {
+          coolDownModel(model, 30 * 60 * 1000, 'Model unavailable or not enabled for this API project.');
+          console.warn(`[AI router] ${task}: ${model} is unavailable; trying next model.`);
+          break;
+        }
+
+        const rawMessage = err instanceof Error ? err.message : String(err);
+        if (
+          attempt === 0 &&
+          /thinking.?level|thinking level/i.test(rawMessage) &&
+          modelThinking !== 'high'
+        ) {
+          try {
+            const retryStartedAt = Date.now();
+            const retry = await ai.interactions.create({
+              model,
+              input,
+              ...(config.systemInstruction ? { system_instruction: config.systemInstruction } : {}),
+              response_format: config.responseSchema,
+              generation_config: {
+                max_output_tokens: maxOutputTokens,
+                thinking_level: 'high',
+              },
+            });
+            recordModelAttempt(model, task, 'success', Date.now() - retryStartedAt);
+            return {
+              ...extractInteractionOutput(retry as never),
+              interactionId: retry.id,
+              modelUsed: model,
+              thinkingLevelUsed: 'high',
+            };
+          } catch (retryError) {
+            lastError = retryError;
+            const retryParsed = parseGeminiError(retryError);
+            recordModelAttempt(model, task, 'failure', Date.now() - retryStartedAt, retryParsed.message);
+            if (retryParsed.isQuotaExhausted || retryParsed.isTransientUnavailable ||
+                isModelTemporarilyUnavailable(retryError)) {
+              coolDownModel(model, retryParsed.isQuotaExhausted ? 15 * 60 * 1000 : 90 * 1000, retryParsed.message);
+              break;
+            }
+            throw retryError;
+          }
+        }
+
         throw err;
       }
-      if (parsed.isQuotaExhausted) {
-        hydrogenQuotaBlockedUntil =
-          Date.now() + Math.min(3600000, Math.max(300000, parsed.retryAfterMs ?? 900000));
-        console.warn('gemini-4-hydrogen quota reached; falling back to gemini-3.5-flash-lite.');
-      } else {
-        hydrogenQuotaBlockedUntil = Date.now() + 120000;
-        console.warn('gemini-4-hydrogen temporarily unavailable (503); routing to gemini-3.5-flash-lite.');
-      }
     }
   }
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const interaction = await invokeInteraction('gemini-3.5-flash-lite', 'minimal');
-      const extracted = extractInteractionOutput(interaction as never);
-      return {
-        ...extracted,
-        interactionId: interaction.id,
-        modelUsed: 'gemini-3.5-flash-lite',
-        thinkingLevelUsed: 'minimal',
-      };
-    } catch (err) {
-      const parsed = parseGeminiError(err);
-      if (attempt === 0 && parsed.isTransientUnavailable) {
-        await sleep(900);
-        continue;
-      }
-      throw err;
-    }
+  if (lastError) {
+    const parsed = parseGeminiError(lastError);
+    throw new Error(
+      `All configured AI models failed for task "${task}". Last provider response: ${parsed.message}`
+    );
   }
-
-  throw new Error('Gemini model temporarily unavailable after fallback retry.');
+  throw new Error(
+    `No AI model is currently available for task "${task}". Check model access, quota and Gemini API configuration.`
+  );
 }
 
 const GENRE_SPEC: Record<
