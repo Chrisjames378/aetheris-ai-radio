@@ -419,15 +419,15 @@ export function SuperintendentView({
             </div>
           </div>
           <div>
-            <div className="text-xs text-[#8B949E]">Collective Capacity</div>
+            <div className="text-xs text-[#8B949E]">Specialist Role Capacity</div>
             <div className="mt-1 font-mono text-xl font-semibold text-[#F1F3F5] tabular-nums">
-              {collective.totalModels} Models
+              {collective.totalModels} Roles
             </div>
           </div>
         </div>
       </section>
 
-      {/* 512-Model Swarm Consensus & Self-Improvement Protocol */}
+      {/* 512-Role Specialist Swarm Consensus & Self-Improvement Protocol */}
       {(() => {
         const swarm = collective.swarmArchitecture;
         const latestTelemetry =
@@ -442,7 +442,7 @@ export function SuperintendentView({
 
         return (
           <section
-            aria-label="512-model swarm consensus and self-improvement protocol"
+            aria-label="512-role specialist swarm consensus and self-improvement protocol"
             className="rounded-lg border border-white/8 bg-[#111419]/88 p-6 backdrop-blur-[2px]"
           >
             <div className="flex flex-col justify-between gap-4 border-b border-white/8 pb-4 lg:flex-row lg:items-center">
@@ -452,7 +452,7 @@ export function SuperintendentView({
                     Swarm Quorum Protocol
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>Gemini 4 Hydrogen Interactions Chain</span>
+                  <span>{swarm?.modelStack?.orchestration ?? 'Capability-routed Gemini 4 model stack'}</span>
                   {activeChainId && (
                     <>
                       <span aria-hidden="true">·</span>
@@ -466,7 +466,7 @@ export function SuperintendentView({
                   6-Cluster Consensus & Continuous Self-Improvement
                 </h2>
                 <p className="mt-0.5 text-xs text-[#8B949E]">
-                  Evaluates cluster agreement via Gemini Decision 1 + acoustic rules, re-chains refinement on dissent, and updates peer synergy weights.
+                  Combines an independent routed Gemini critic council with acoustic-rule checks, refines dissenting patches, and updates peer synergy weights.
                 </p>
               </div>
 
@@ -1146,7 +1146,7 @@ export function SuperintendentView({
               </h2>
             </div>
             <p className="mt-1 text-xs text-[#8B949E]">
-              Parsed internal reasoning tokens across the 512-model task force explaining why each evolutionary sound pattern emerged.
+              Parsed reasoning notes attributed to the 512 logical specialist roles, explaining how the routed model produced each evolutionary sound decision.
             </p>
           </div>
 
@@ -1180,7 +1180,7 @@ export function SuperintendentView({
 
         {!selectedEntry || !parsedInsights ? (
           <div className="p-6 text-sm text-[#8B949E]">
-            Run an evolutionary cycle to inspect the 512-model reasoning tokens.
+            Run an evolutionary cycle to inspect reasoning notes attributed to the 512 specialist roles.
           </div>
         ) : (
           <div>
