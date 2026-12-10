@@ -266,7 +266,7 @@ async function createInteractionJsonWithFallback(
         response_format: config.responseSchema,
         generation_config: {
           max_output_tokens: maxOutputTokens,
-          thinking_level: modelThinking as 'low' | 'medium' | 'high' | 'xhigh' | 'minimal',
+          thinking_level: modelThinking as 'low' | 'medium' | 'high' | 'minimal',
         },
       });
 
@@ -752,7 +752,7 @@ ${JSON.stringify(payload)}`;
 
     // Run a genuinely independent second model in parallel. Each model call
     // is tracked separately and has its own quota/outage fallback chain.
-    if (councilEnabled) {
+    if (councilEnabled && secondModel !== getModelRoute('evaluation').primary) {
       requests.push(
         createInteractionJsonWithFallback(ai, prompt, {
           task: 'evaluation',
@@ -774,9 +774,17 @@ ${JSON.stringify(payload)}`;
       throw failed?.reason ?? new Error('No AI critic returned a structured assessment.');
     }
 
-    const assessments = successful.map((result) =>
-      JSON.parse(result.rawText) as Record<string, unknown>
-    );
+    const assessments = successful.flatMap((result) => {
+      try {
+        return [JSON.parse(result.rawText) as Record<string, unknown>];
+      } catch {
+        console.warn(`[AI council] Ignoring invalid structured response from ${result.modelUsed}.`);
+        return [];
+      }
+    });
+    if (assessments.length === 0) {
+      throw new Error('AI critic responses did not contain valid structured JSON.');
+    }
     const scoreKeys = [
       'genreFitScore',
       'headroomSafeProb',
