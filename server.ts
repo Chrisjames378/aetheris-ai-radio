@@ -524,7 +524,6 @@ class BroadcastEngine {
     if (!this.stationMemory[stationId]) {
       const st = this.stations[stationId];
       this.stationMemory[stationId] = {
-        stationId,
         preferredTraits: st?.genreSpec?.aesthetic ? [st.genreSpec.aesthetic] : [],
         avoidedTraits: [],
         topRatedPatches: [],
@@ -2047,7 +2046,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     ? new WebSocketServer({
         server: server!,
         path: '/ws',
-        verifyClient: (info) => isAllowedOrigin(info.origin),
+        verifyClient: (info: { origin?: string }) => isAllowedOrigin(info.origin),
       })
     : null;
   const engine = new BroadcastEngine();
