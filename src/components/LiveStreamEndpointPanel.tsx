@@ -68,8 +68,13 @@ export function LiveStreamEndpointPanel({
 
   const origin =
     typeof window !== 'undefined' ? window.location.origin : '';
+  // Vercel serves the static UI, but its catch-all function cannot host the
+  // persistent FFmpeg-backed radio stream. Point this panel at the dedicated
+  // Node server when the frontend and stream server are deployed separately.
+  const configuredStreamBase = import.meta.env.VITE_RADIO_STREAM_BASE_URL?.trim();
+  const streamBaseUrl = (configuredStreamBase || origin).replace(/\\/+$/, '');
   const activeStreamPath = `/api/stream/${activeStationId}.${format}`;
-  const activeStreamUrl = `${origin}${activeStreamPath}`;
+  const activeStreamUrl = `${streamBaseUrl}${activeStreamPath}`;
   const activeStation = stations[activeStationId];
   const activeTelemetry = streamTelemetry?.[activeStationId];
 
@@ -102,7 +107,7 @@ export function LiveStreamEndpointPanel({
 
     setStreamError(null);
     setIsBuffering(true);
-    el.src = `${activeStreamPath}?ts=${Date.now()}`;
+    el.src = `${streamBaseUrl}${activeStreamPath}?ts=${Date.now()}`;
     el.volume = Math.max(0, Math.min(1, masterVolume));
     void el.play().catch((err) => {
       setIsStreamPlaying(false);
@@ -112,7 +117,7 @@ export function LiveStreamEndpointPanel({
         err instanceof Error ? err.message : 'Unable to start live stream endpoint.'
       );
     });
-  }, [activeStationId, activeStreamPath, isStreamPlaying, masterVolume, onStreamStateChange]);
+  }, [activeStationId, activeStreamPath, isStreamPlaying, masterVolume, onStreamStateChange, streamBaseUrl]);
 
   // Cleanup on unmount only
   useEffect(() => {
@@ -183,7 +188,7 @@ export function LiveStreamEndpointPanel({
   };
 
   const handleCopyUrl = async (stationId: StationGenre, fmt: StreamFormatOption) => {
-    const url = `${origin}/api/stream/${stationId}.${fmt}`;
+    const url = `${streamBaseUrl}/api/stream/${stationId}.${fmt}`;
     try {
       await navigator.clipboard.writeText(url);
       setCopiedId(`${stationId}:${fmt}`);
@@ -214,7 +219,11 @@ export function LiveStreamEndpointPanel({
             setIsBuffering(false);
             setIsStreamPlaying(false);
             onStreamStateChange?.(false, null);
-            setStreamError('Live radio endpoint interrupted. Click Listen to Live Endpoint to reconnect.');
+            setStreamError(
+              !configuredStreamBase && typeof window !== 'undefined' && window.location.hostname.endsWith('.vercel.app')
+                ? 'Live streaming is not available from the Vercel serverless endpoint. Deploy the persistent Node radio server and set VITE_RADIO_STREAM_BASE_URL to its HTTPS origin, then redeploy this frontend.'
+                : 'Live radio endpoint interrupted. Check that the radio server is online, then reconnect.'
+            );
           }
         }}
       />
@@ -300,7 +309,7 @@ export function LiveStreamEndpointPanel({
           </button>
 
           <a
-            href={`/api/stream/${activeStationId}/playlist.m3u?format=${format}`}
+            href={`${streamBaseUrl}/api/stream/${activeStationId}/playlist.m3u?format=${format}`}
             download={`aetheris-${activeStationId}.m3u`}
             className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-[#171B22] px-3.5 py-2 text-xs font-medium text-[#D1D5DB] hover:bg-[#1E242E] transition-colors whitespace-nowrap shrink-0"
           >
