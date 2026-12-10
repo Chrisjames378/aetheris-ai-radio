@@ -32,4 +32,3 @@ primary_region = "syd"
   cpu_kind = "shared"
   cpus = 2
   memory = "2gb"
-  memory_mb = 2048
