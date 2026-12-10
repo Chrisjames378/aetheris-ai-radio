@@ -133,7 +133,7 @@ export class SwarmSuperintendent {
 
   /**
    * Computes deterministic weighted cluster consensus across all 6 clusters of the
-   * 512-model swarm using objective acoustic heuristics, inter-model handoffs,
+   * 512-role specialist swarm using objective acoustic heuristics, independent provider critics, inter-role handoffs,
    * and the independent 7-axis Gemini model-critic evaluation.
    */
   public evaluateClusterConsensus(params: {
