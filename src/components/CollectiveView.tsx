@@ -59,6 +59,7 @@ interface AiRoutingTelemetry {
     failures: number;
     successRate: number | null;
     averageLatencyMs: number | null;
+    lastSuccessAt: number | null;
     cooldownUntil: number | null;
     lastError: string | null;
   }[];
