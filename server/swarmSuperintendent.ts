@@ -11,6 +11,7 @@ import {
   SwarmConsensusTelemetry,
   SynthPatch,
 } from '../src/types/radio.ts';
+import { getModelRoute } from './modelRouter.ts';
 
 const ALL_CLUSTERS: ModelCluster[] = [
   'Superintendent',
