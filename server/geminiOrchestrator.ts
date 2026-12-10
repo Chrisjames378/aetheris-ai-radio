@@ -337,8 +337,8 @@ async function createInteractionJsonWithFallback(
           /thinking.?level|thinking level/i.test(rawMessage) &&
           modelThinking !== 'high'
         ) {
+          const retryStartedAt = Date.now();
           try {
-            const retryStartedAt = Date.now();
             const retry = await ai.interactions.create({
               model,
               input,
