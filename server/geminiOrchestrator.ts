@@ -899,9 +899,10 @@ Generate a complete collaborative multi-cluster track production where all 6 spe
     ai,
     userPrompt,
     {
+      task: 'composition',
       systemInstruction,
       previousInteractionId,
-      thinkingLevel: 'xhigh',
+      thinkingLevel: 'high',
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -1404,6 +1405,7 @@ Resolve cluster dissent by refining mix balance, filter headroom, wavetable harm
         ai,
         refinePrompt,
         {
+          task: 'refinement',
           previousInteractionId: activeInteractionId,
           thinkingLevel: 'high',
           responseSchema: {
@@ -1741,6 +1743,7 @@ export async function generateHostDialogueOnly(
 A listener just wrote in live: "${listenerPrompt}"
 Respond on air with 2 to 3 natural, sharp, engaging conversational lines (under 65 words total) discussing the listener's topic and connecting it to the live music atmosphere.`,
     {
+      task: 'broadcast',
       thinkingLevel: 'low',
       responseSchema: {
         type: Type.OBJECT,
@@ -2055,8 +2058,9 @@ Design the complete new electronic music radio station:
 6. Reasoning & collaboration trace: patternEmergenceSummary, reasoningTokens (for the task force), interModelHandoffs (3-4 cross-cluster design negotiations), openingTopic, and 2-3 spoken openingDialogue lines between Host A and Host B launching the new station live on air (<65 words total).`;
 
   const result = await createInteractionJsonWithFallback(ai, prompt, {
+    task: 'station_discovery',
     systemInstruction,
-    thinkingLevel: 'xhigh',
+    thinkingLevel: 'high',
     responseSchema: {
       type: Type.OBJECT,
       properties: {
