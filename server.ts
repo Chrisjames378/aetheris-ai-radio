@@ -28,6 +28,7 @@ import {
   savePersistedCollective,
 } from './server/persistence.ts';
 import { SwarmSuperintendent } from './server/swarmSuperintendent.ts';
+import { getAiModelTelemetry } from './server/modelRouter.ts';
 import { resolvePatchSpatial } from './src/audio/spatialConfig.ts';
 import {
   resolvePatchLfoMatrix,
@@ -2081,7 +2082,14 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
       quotaCooldownUntil: engine.getQuotaCooldownUntil(),
       queriedStation: engine.hasStation(stationParam) ? stations[stationParam] : undefined,
       stations,
+      aiModelRouting: getAiModelTelemetry(),
     });
+  });
+
+  // Real provider/model routing telemetry; never includes API keys or user prompts.
+  app.get('/api/ai/models/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getAiModelTelemetry());
   });
 
   app.get('/api/models', (req, res) => {
