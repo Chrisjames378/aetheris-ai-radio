@@ -2002,15 +2002,18 @@ class BroadcastEngine {
   }
 }
 
-async function startServer() {
+export async function createApp(options: { withWebSocket?: boolean } = {}) {
+  const withWebSocket = options.withWebSocket ?? true;
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
-  const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const server = withWebSocket ? http.createServer(app) : null;
+  const wss = withWebSocket
+    ? new WebSocketServer({ server: server!, path: '/ws' })
+    : null;
   const engine = new BroadcastEngine();
 
-  wss.on('connection', (ws) => {
+  wss?.on('connection', (ws) => {
     const clientId = `ws-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     engine.addClient(clientId, ws);
 
@@ -2460,14 +2463,19 @@ async function startServer() {
     });
   }
 
-  engine.startAutonomousLoop();
+  if (withWebSocket && server) {
+    engine.startAutonomousLoop();
+    server.listen(PORT, '0.0.0.0', () => {
+      console.log(`Aetheris Hybrid Radio listening on http://0.0.0.0:${PORT}`);
+    });
+  }
 
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Aetheris Hybrid Radio listening on http://0.0.0.0:${PORT}`);
-  });
+  return app;
 }
 
-startServer().catch((err) => {
-  console.error('Fatal server startup error:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  createApp({ withWebSocket: true }).catch((err) => {
+    console.error('Fatal server startup error:', err);
+    process.exit(1);
+  });
+}
