@@ -1,15 +1,8 @@
-import { radioSnapshot } from './radioSnapshot';
-
 export default function handler(_req: any, res: any) {
-  const stations = Object.fromEntries(Object.keys(radioSnapshot.stations).map((stationId) => [stationId, {
-    stationId,
-    connectedClients: 0,
-    cycleSuccessCount: 0,
-    cycleFailureCount: 0,
-    lastCycleDurationMs: null,
-    lastSuccessAt: null,
-    lastErrorMessage: null,
-    isSynthesizing: false,
+  const stationIds = ['witchhouse', 'wave', 'future_garage', 'progressive_trance'];
+  const stations = Object.fromEntries(stationIds.map((stationId) => [stationId, {
+    stationId, connectedClients: 0, cycleSuccessCount: 0, cycleFailureCount: 0,
+    lastCycleDurationMs: null, lastSuccessAt: null, lastErrorMessage: null, isSynthesizing: false,
   }]));
   res.statusCode = 200;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
