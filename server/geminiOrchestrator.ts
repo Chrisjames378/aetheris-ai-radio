@@ -801,7 +801,7 @@ export async function runSuperintendentCycle(
   consensusThreshold = 0.78,
   reactionSummary?: string
 ): Promise<SuperintendentCycleResult> {
-  const { ai, v1betaAi } = getGeminiClients();
+  const { ai } = getGeminiClients();
   const spec = resolveStationSpec(station);
   const [hostA, hostB] = station.hosts;
   const previousInteractionId = swarm.getPreviousInteractionId(station.id);
@@ -1969,7 +1969,7 @@ export async function foundNewElectronicStation(
   totalCyclesCompleted: number,
   listenerHint?: string
 ): Promise<StationFoundingResult> {
-  const { ai, v1betaAi } = getGeminiClients();
+  const { ai } = getGeminiClients();
   const existingSummary = existingStations
     .map(
       (s) =>
