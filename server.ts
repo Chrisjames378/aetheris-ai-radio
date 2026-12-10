@@ -15,6 +15,9 @@ const ONE_YEAR_SECONDS = 60 * 60 * 24 * 365;
 const SESSION_COOKIE = 'webdev_app_session';
 const OAUTH_STATE_COOKIE = '__Host-oauth_state';
 const app = express();
+const contactAttempts = new Map<string, { count: number; resetAt: number }>();
+const CONTACT_RATE_WINDOW_MS = 15 * 60 * 1000;
+const CONTACT_RATE_LIMIT = 5;
 
 app.use(express.json({ limit: '200kb' }));
 app.use(express.urlencoded({ extended: true, limit: '200kb' }));
@@ -23,8 +26,13 @@ function jsonError(res: Response, status: number, error: string, code?: string) 
   res.status(status).json({ error, ...(code ? { code } : {}) });
 }
 
-function getOrigin(req: Request, requested?: string) {
-  const candidate = requested || `${req.headers['x-forwarded-proto'] || 'https'}://${req.headers.host}`;
+function getOrigin(req: Request) {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+  const protocol = forwardedProto || (req.protocol === 'http' ? 'http' : 'https');
+  const host = forwardedHost || req.headers.host;
+  if (!host) return null;
+  const candidate = `${protocol}://${host}`;
   try {
     const url = new URL(candidate);
     if (!['http:', 'https:'].includes(url.protocol)) throw new Error('invalid protocol');
@@ -34,16 +42,32 @@ function getOrigin(req: Request, requested?: string) {
   }
 }
 
-function encodeOAuthState(value: { redirectUri: string; nonce: string }) {
-  return Buffer.from(JSON.stringify(value), 'utf8').toString('base64');
+function getTrustedOAuthOrigin(req: Request) {
+  const origin = getOrigin(req);
+  if (!origin) return null;
+  const configuredOrigins = (process.env.APP_ORIGINS || process.env.APP_ORIGIN || '')
+    .split(',')
+    .map(item => item.trim())
+    .filter(Boolean);
+  return configuredOrigins.length === 0 || configuredOrigins.includes(origin) ? origin : null;
 }
 
-function decodeOAuthState(value: string) {
+async function encodeOAuthState(value: { redirectUri: string; nonce: string }) {
+  return new SignJWT(value)
+    .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+    .setIssuedAt()
+    .setExpirationTime('10m')
+    .sign(getSessionSecret());
+}
+
+async function decodeOAuthState(value: string) {
   try {
-    const parsed = JSON.parse(Buffer.from(value, 'base64').toString('utf8')) as { redirectUri?: string; nonce?: string };
-    return { redirectUri: parsed.redirectUri || '', nonce: parsed.nonce || '' };
+    const { payload } = await jwtVerify(value, getSessionSecret(), { algorithms: ['HS256'] });
+    const redirectUri = typeof payload.redirectUri === 'string' ? payload.redirectUri : '';
+    const nonce = typeof payload.nonce === 'string' ? payload.nonce : '';
+    return redirectUri && nonce ? { redirectUri, nonce } : null;
   } catch {
-    return { redirectUri: '', nonce: '' };
+    return null;
   }
 }
 
@@ -77,8 +101,7 @@ async function verifySession(token: string | undefined) {
 
 async function getAuthenticatedUser(req: Request) {
   const cookies = parseCookie(req.headers.cookie || '');
-  const bearer = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : undefined;
-  const identity = await verifySession(cookies[SESSION_COOKIE] || bearer);
+  const identity = await verifySession(cookies[SESSION_COOKIE]);
   if (!identity) return null;
   const rows = await query('SELECT id, openId, name, email, loginMethod, role, createdAt, updatedAt, lastSignedIn FROM users WHERE openId = ? LIMIT 1', [identity.openId]);
   return rows[0] || null;
@@ -112,31 +135,38 @@ async function oauthPost(pathname: string, body: Record<string, string>) {
   return data;
 }
 
-app.get('/api/auth/login', (req, res) => {
-  const origin = getOrigin(req, typeof req.query.origin === 'string' ? req.query.origin : undefined);
+app.get('/api/auth/login', async (req, res) => {
+  const origin = getTrustedOAuthOrigin(req);
   if (!origin || !process.env.MANUS_PROJECT_ID || !process.env.MANUS_OAUTH_PORTAL_URL) {
     jsonError(res, 500, 'Manus OAuth is not configured', 'oauth_unavailable');
     return;
   }
   const nonce = randomBytes(24).toString('hex');
   const redirectUri = `${origin}/api/oauth/callback`;
-  const state = encodeOAuthState({ redirectUri, nonce });
-  res.setHeader('Set-Cookie', stringifySetCookie({ name: OAUTH_STATE_COOKIE, value: nonce, httpOnly: true, secure: true, sameSite: 'none', path: '/', maxAge: 600 }));
-  const authUrl = new URL('/app-auth', process.env.MANUS_OAUTH_PORTAL_URL);
-  authUrl.searchParams.set('appId', process.env.MANUS_PROJECT_ID);
-  authUrl.searchParams.set('redirectUri', redirectUri);
-  authUrl.searchParams.set('state', state);
-  authUrl.searchParams.set('responseType', 'code');
-  res.redirect(authUrl.toString());
+  try {
+    const state = await encodeOAuthState({ redirectUri, nonce });
+    res.setHeader('Set-Cookie', stringifySetCookie({ name: OAUTH_STATE_COOKIE, value: nonce, httpOnly: true, secure: true, sameSite: 'none', path: '/', maxAge: 600 }));
+    const authUrl = new URL('/app-auth', process.env.MANUS_OAUTH_PORTAL_URL);
+    authUrl.searchParams.set('appId', process.env.MANUS_PROJECT_ID);
+    authUrl.searchParams.set('redirectUri', redirectUri);
+    authUrl.searchParams.set('state', state);
+    authUrl.searchParams.set('responseType', 'code');
+    res.redirect(authUrl.toString());
+  } catch (error) {
+    console.error('[OAuth] login setup failed', error);
+    jsonError(res, 500, 'Manus OAuth is not configured', 'oauth_unavailable');
+  }
 });
 
 app.get('/api/oauth/callback', async (req, res) => {
   const code = typeof req.query.code === 'string' ? req.query.code : '';
   const state = typeof req.query.state === 'string' ? req.query.state : '';
   const expectedNonce = parseCookie(req.headers.cookie || '')[OAUTH_STATE_COOKIE];
-  const decoded = state ? decodeOAuthState(state) : { redirectUri: '', nonce: '' };
+  const callbackOrigin = getTrustedOAuthOrigin(req);
+  const decoded = state ? await decodeOAuthState(state) : null;
+  const expectedRedirectUri = callbackOrigin ? `${callbackOrigin}/api/oauth/callback` : '';
   res.setHeader('Set-Cookie', stringifySetCookie({ name: OAUTH_STATE_COOKIE, value: '', httpOnly: true, secure: true, sameSite: 'none', path: '/', maxAge: 0 }));
-  if (!code || !state || !decoded.nonce || decoded.nonce !== expectedNonce || !decoded.redirectUri) {
+  if (!code || !state || !decoded || !decoded.nonce || decoded.nonce !== expectedNonce || decoded.redirectUri !== expectedRedirectUri) {
     jsonError(res, 403, 'Invalid OAuth state');
     return;
   }
@@ -156,8 +186,7 @@ app.get('/api/oauth/callback', async (req, res) => {
     await execute(`INSERT INTO users (openId, name, email, loginMethod, lastSignedIn) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP) ON DUPLICATE KEY UPDATE name = VALUES(name), email = VALUES(email), loginMethod = VALUES(loginMethod), lastSignedIn = CURRENT_TIMESTAMP`, [openId, name, email, loginMethod]);
     const session = await createSessionToken(openId, name);
     res.setHeader('Set-Cookie', stringifySetCookie({ name: SESSION_COOKIE, value: session, httpOnly: true, secure: true, sameSite: 'none', path: '/', maxAge: ONE_YEAR_SECONDS }));
-    const safeOrigin = new URL(decoded.redirectUri).origin;
-    res.redirect(`${safeOrigin}/`);
+    res.redirect(`${callbackOrigin}/`);
   } catch (error) {
     console.error('[OAuth] callback failed', error);
     jsonError(res, 500, 'OAuth callback failed');
@@ -181,6 +210,35 @@ app.post('/api/auth/logout', (_req, res) => {
 function stationValue(body: Record<string, unknown>, key: string, fallback = '') {
   const value = body[key];
   return typeof value === 'string' ? value.slice(0, 320) : fallback;
+}
+
+function contactClientKey(req: Request) {
+  const forwardedFor = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return forwardedFor || String(req.headers['x-real-ip'] || '').trim() || req.socket.remoteAddress || 'unknown';
+}
+
+function consumeContactAttempt(req: Request) {
+  const now = Date.now();
+  const key = contactClientKey(req);
+  const current = contactAttempts.get(key);
+  if (!current || current.resetAt <= now) {
+    contactAttempts.set(key, { count: 1, resetAt: now + CONTACT_RATE_WINDOW_MS });
+    return { allowed: true, retryAfter: 0 };
+  }
+  if (current.count >= CONTACT_RATE_LIMIT) {
+    return { allowed: false, retryAfter: Math.ceil((current.resetAt - now) / 1000) };
+  }
+  current.count += 1;
+  return { allowed: true, retryAfter: 0 };
+}
+
+function getEmailStatus() {
+  const resendConfigured = Boolean(process.env.RESEND_API_KEY);
+  const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+  return {
+    emailConfigured: resendConfigured || smtpConfigured,
+    emailSenderConfigured: Boolean((resendConfigured && process.env.EMAIL_FROM) || smtpConfigured),
+  };
 }
 
 app.get('/api/stations/saved', async (req, res) => {
@@ -212,7 +270,17 @@ app.delete('/api/stations/saved/:stationId', async (req, res) => {
 });
 
 app.post('/api/contact', async (req, res) => {
+  const quota = consumeContactAttempt(req);
+  if (!quota.allowed) {
+    res.setHeader('Retry-After', String(quota.retryAfter));
+    jsonError(res, 429, 'Too many contact attempts. Please try again later.', 'contact_rate_limited');
+    return;
+  }
   const body = req.body as Record<string, unknown>;
+  if (stationValue(body, 'website')) {
+    res.status(202).json({ ok: true });
+    return;
+  }
   const name = stationValue(body, 'name', 'Aetheris listener');
   const email = stationValue(body, 'email');
   const subject = stationValue(body, 'subject', 'New Aetheris Radio contact');
@@ -223,9 +291,15 @@ app.post('/api/contact', async (req, res) => {
   }
   const to = process.env.CONTACT_TO || 'aetheris.radio@gmail.com';
   try {
-    if (process.env.RESEND_API_KEY) {
-      const response = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ from: process.env.EMAIL_FROM || 'Aetheris Radio <onboarding@resend.dev>', to: [to], reply_to: email, subject, text: `From: ${name} <${email}>\n\n${message}` }) });
-      if (!response.ok) throw new Error(`Resend delivery failed (${response.status})`);
+    if (process.env.RESEND_API_KEY && process.env.EMAIL_FROM) {
+      const response = await fetch('https://api.resend.com/emails', { method: 'POST', signal: AbortSignal.timeout(10_000), headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [to], reply_to: email, subject, text: `From: ${name} <${email}>\n\n${message}` }) });
+      if (!response.ok) {
+        const providerError = (await response.text()).slice(0, 240);
+        throw new Error(`Resend delivery failed (${response.status}): ${providerError}`);
+      }
+    } else if (process.env.RESEND_API_KEY) {
+      jsonError(res, 503, 'Resend is configured, but EMAIL_FROM must be a verified sender address.', 'email_sender_not_configured');
+      return;
     } else if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
       const transporter = nodemailer.createTransport({ host: process.env.SMTP_HOST, port: Number(process.env.SMTP_PORT || 587), secure: process.env.SMTP_SECURE === 'true', auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } });
       await transporter.sendMail({ from: process.env.EMAIL_FROM || process.env.SMTP_USER, to, replyTo: email, subject, text: `From: ${name} <${email}>\n\n${message}` });
@@ -243,9 +317,10 @@ app.post('/api/contact', async (req, res) => {
 app.get('/api/health', async (_req, res) => {
   try {
     await query('SELECT 1');
-    res.json({ ok: true, database: true, emailConfigured: Boolean(process.env.RESEND_API_KEY || (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS)) });
+    res.json({ ok: true, database: true, ...getEmailStatus() });
   } catch (error) {
-    res.status(503).json({ ok: false, database: false, error: error instanceof Error ? error.message : 'database unavailable' });
+    console.error('[Health] database check failed', error);
+    res.status(503).json({ ok: false, database: false, ...getEmailStatus() });
   }
 });
 
