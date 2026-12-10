@@ -71,7 +71,9 @@ export function LiveStreamEndpointPanel({
   // Vercel serves the static UI, but its catch-all function cannot host the
   // persistent FFmpeg-backed radio stream. Point this panel at the dedicated
   // Node server when the frontend and stream server are deployed separately.
-  const configuredStreamBase = import.meta.env.VITE_RADIO_STREAM_BASE_URL?.trim();
+  const configuredStreamBase =
+    import.meta.env.VITE_RADIO_STREAM_BASE_URL?.trim() ||
+    import.meta.env.VITE_RADIO_API_BASE_URL?.trim();
   const streamBaseUrl = (configuredStreamBase || origin).replace(/\/+$/, '');
   const activeStreamPath = `/api/stream/${activeStationId}.${format}`;
   const activeStreamUrl = `${streamBaseUrl}${activeStreamPath}`;

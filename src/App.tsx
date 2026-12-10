@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { synthEngine } from './audio/HybridSynthEngine';
+import { apiUrl, radioWebSocketUrl } from './lib/apiClient';
 import { AiDjConsoleModal } from './components/AiDjConsoleModal';
 import { CollectiveView } from './components/CollectiveView';
 import { LiveBroadcastView } from './components/LiveBroadcastView';
@@ -178,7 +179,7 @@ export default function App() {
     let reconnectTimer: number | null = null;
     let backoffMs = 1000;
 
-    fetch('/api/state')
+    fetch(apiUrl('/api/state'))
       .then((res) => {
         if (!res.ok) throw new Error(`Failed to fetch radio state (${res.status})`);
         return res.json();
@@ -200,8 +201,7 @@ export default function App() {
 
     const connectWs = () => {
       if (disposed) return;
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      const ws = new WebSocket(radioWebSocketUrl());
       wsRef.current = ws;
 
       const sendPing = () => {
@@ -618,7 +618,7 @@ export default function App() {
   const handleTriggerEvolution = useCallback(
     async (stationId: StationGenre, prompt?: string) => {
       setErrorBanner(null);
-      const res = await fetch(`/api/stations/${stationId}/evolve`, {
+      const res = await fetch(apiUrl(`/api/stations/${stationId}/evolve`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt }),
@@ -640,7 +640,7 @@ export default function App() {
       consensusThreshold = 0.78
     ) => {
       setErrorBanner(null);
-      const res = await fetch('/api/swarm/consensus-cycle', {
+      const res = await fetch(apiUrl('/api/swarm/consensus-cycle'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ stationId, directive, consensusThreshold }),
@@ -670,7 +670,7 @@ export default function App() {
   const handleSendListenerChat = useCallback(
     async (stationId: StationGenre, message: string) => {
       setErrorBanner(null);
-      const res = await fetch(`/api/stations/${stationId}/chat`, {
+      const res = await fetch(apiUrl(`/api/stations/${stationId}/chat`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message }),
@@ -697,7 +697,7 @@ export default function App() {
       setErrorBanner(null);
       setUserVotes((prev) => ({ ...prev, [voteKey]: vote }));
       try {
-        const res = await fetch(`/api/stations/${stationId}/vote`, {
+        const res = await fetch(apiUrl(`/api/stations/${stationId}/vote`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -799,7 +799,7 @@ export default function App() {
         window.clearTimeout(patchTimerRef.current);
       }
       patchTimerRef.current = window.setTimeout(() => {
-        void fetch(`/api/stations/${stationId}/patch`, {
+        void fetch(apiUrl(`/api/stations/${stationId}/patch`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(partial),
@@ -996,7 +996,7 @@ export default function App() {
         })
       );
     } else {
-      void fetch('/api/dj/config', {
+      void fetch(apiUrl('/api/dj/config'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(partial),
@@ -1007,7 +1007,7 @@ export default function App() {
   const handleProduceNextTrack = useCallback(
     async (stationId?: StationGenre, prompt?: string) => {
       setErrorBanner(null);
-      const res = await fetch('/api/dj/produce-next', {
+      const res = await fetch(apiUrl('/api/dj/produce-next'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ stationId, prompt }),
@@ -1037,7 +1037,7 @@ export default function App() {
 
   const handleEnqueueDjTrack = useCallback(
     async (stationId: StationGenre, title?: string, prompt?: string) => {
-      const res = await fetch('/api/dj/queue', {
+      const res = await fetch(apiUrl('/api/dj/queue'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1060,7 +1060,7 @@ export default function App() {
   );
 
   const handleRemoveQueueItem = useCallback(async (id: string) => {
-    const res = await fetch(`/api/dj/queue/${encodeURIComponent(id)}`, {
+    const res = await fetch(apiUrl(`/api/dj/queue/${encodeURIComponent(id)}`), {
       method: 'DELETE',
     });
     if (res.ok) {

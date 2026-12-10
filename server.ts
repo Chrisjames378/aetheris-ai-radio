@@ -28,6 +28,7 @@ import {
   savePersistedCollective,
 } from './server/persistence.ts';
 import { SwarmSuperintendent } from './server/swarmSuperintendent.ts';
+import { getAiModelTelemetry } from './server/modelRouter.ts';
 import { resolvePatchSpatial } from './src/audio/spatialConfig.ts';
 import {
   resolvePatchLfoMatrix,
@@ -523,7 +524,6 @@ class BroadcastEngine {
     if (!this.stationMemory[stationId]) {
       const st = this.stations[stationId];
       this.stationMemory[stationId] = {
-        stationId,
         preferredTraits: st?.genreSpec?.aesthetic ? [st.genreSpec.aesthetic] : [],
         avoidedTraits: [],
         topRatedPatches: [],
@@ -2004,11 +2004,50 @@ class BroadcastEngine {
 export async function createApp(options: { withWebSocket?: boolean } = {}) {
   const withWebSocket = options.withWebSocket ?? true;
   const app = express();
+  const configuredOrigins = [
+    ...(process.env.FRONTEND_ORIGINS || '').split(','),
+    process.env.APP_URL || '',
+  ]
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .map((value) => {
+      try {
+        return new URL(value).origin;
+      } catch {
+        return value.replace(/\/+$/, '');
+      }
+    });
+  const allowedOrigins = new Set(configuredOrigins);
+  const isAllowedOrigin = (origin?: string) =>
+    !origin || process.env.NODE_ENV !== 'production' || allowedOrigins.has(origin);
+
+  // The Vercel-hosted UI calls this persistent Fly service directly. Apply an
+  // explicit origin allowlist to REST preflights and browser requests.
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (!isAllowedOrigin(origin)) {
+      if (req.method === 'OPTIONS') return res.sendStatus(403);
+      return res.status(403).json({ error: 'Frontend origin is not allowlisted.' });
+    }
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Max-Age', '600');
+    }
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    next();
+  });
   app.use(express.json({ limit: '2mb' }));
 
   const server = withWebSocket ? http.createServer(app) : null;
   const wss = withWebSocket
-    ? new WebSocketServer({ server: server!, path: '/ws' })
+    ? new WebSocketServer({
+        server: server!,
+        path: '/ws',
+        verifyClient: (info: { origin?: string }) => isAllowedOrigin(info.origin),
+      })
     : null;
   const engine = new BroadcastEngine();
 
@@ -2081,7 +2120,14 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
       quotaCooldownUntil: engine.getQuotaCooldownUntil(),
       queriedStation: engine.hasStation(stationParam) ? stations[stationParam] : undefined,
       stations,
+      aiModelRouting: getAiModelTelemetry(),
     });
+  });
+
+  // Real provider/model routing telemetry; never includes API keys or user prompts.
+  app.get('/api/ai/models/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getAiModelTelemetry());
   });
 
   app.get('/api/models', (req, res) => {
