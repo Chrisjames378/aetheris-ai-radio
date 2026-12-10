@@ -17,5 +17,5 @@
     "jsx": "react-jsx",
     "types": ["node"]
   },
-  "include": ["src", "server.ts", "server", "scripts"]
+  "include": ["src", "server.ts", "server", "api", "scripts"]
 }

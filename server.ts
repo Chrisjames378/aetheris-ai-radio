@@ -15,6 +15,7 @@ const ONE_YEAR_SECONDS = 60 * 60 * 24 * 365;
 const SESSION_COOKIE = 'webdev_app_session';
 const OAUTH_STATE_COOKIE = '__Host-oauth_state';
 const app = express();
+export { app };
 const contactAttempts = new Map<string, { count: number; resetAt: number }>();
 const CONTACT_RATE_WINDOW_MS = 15 * 60 * 1000;
 const CONTACT_RATE_LIMIT = 5;
@@ -355,4 +356,6 @@ async function start() {
   app.listen(PORT, '0.0.0.0', () => console.log(`[Aetheris] server listening on ${PORT}`));
 }
 
-start().catch(error => { console.error('[Aetheris] startup failed', error); process.exit(1); });
+if (process.env.VERCEL !== '1') {
+  start().catch(error => { console.error('[Aetheris] startup failed', error); process.exit(1); });
+}
