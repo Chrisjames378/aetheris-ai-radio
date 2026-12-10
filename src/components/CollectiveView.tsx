@@ -45,6 +45,7 @@ interface AiRoutingTelemetry {
   routingMode: string;
   telemetryScope: string;
   specialistLayer: { logicalAgents: number; note: string };
+  modelCouncil: { enabled: boolean; secondOpinionModel: string; policy: string };
   tasks: {
     task: string;
     primary: string;
@@ -224,6 +225,18 @@ export function CollectiveView({
               </div>
               <p className="mt-1 text-[11px] leading-relaxed text-[#8B949E]">
                 {aiTelemetry.specialistLayer.note}
+              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="font-semibold text-[#D1D5DB]">Independent model council</span>
+                <span className={aiTelemetry.modelCouncil.enabled ? 'text-emerald-300' : 'text-[#8B949E]'}>
+                  {aiTelemetry.modelCouncil.enabled ? 'Enabled' : 'Disabled'}
+                </span>
+                {aiTelemetry.modelCouncil.enabled && (
+                  <span className="font-mono text-cyan-300">Second opinion: {aiTelemetry.modelCouncil.secondOpinionModel}</span>
+                )}
+              </div>
+              <p className="mt-1 text-[10px] leading-relaxed text-[#6E7781]">
+                {aiTelemetry.modelCouncil.policy}
               </p>
             </div>
 
