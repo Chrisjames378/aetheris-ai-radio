@@ -7,3 +7,5 @@
 - [ ] 512-model AI collective status with active node counts and orchestration indicators.
 - [ ] Compact studio interface for inspecting and adjusting the active station sound.
 - [ ] Dark immersive visual system with high-contrast instrument-panel styling and subtle reactive motion.
+
+- [x] Add `aetheris.radio@gmail.com` as the clickable public website contact address.
