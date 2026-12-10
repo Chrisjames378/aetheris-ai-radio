@@ -133,7 +133,7 @@ export class SwarmSuperintendent {
   /**
    * Computes deterministic weighted cluster consensus across all 6 clusters of the
    * 512-model swarm using objective acoustic heuristics, inter-model handoffs,
-   * and 7-axis Gemini Decision 1 evaluation.
+   * and the independent 7-axis Gemini model-critic evaluation.
    */
   public evaluateClusterConsensus(params: {
     stationId: StationGenre;
@@ -570,9 +570,9 @@ export class SwarmSuperintendent {
       totalRefinementPasses: this.totalRefinementPasses,
       ...(averageThinkingTokens !== undefined ? { averageThinkingTokens } : {}),
       modelStack: {
-        orchestration: 'gemini-4-hydrogen (Multi-Pass)',
-        reasoningDepth: 'XHIGH Interactions + Peer Handoffs',
-        critic: 'gemini-decision-1 (7-Axis Quorum)',
+        orchestration: `${getModelRoute('composition').primary} (task-routed multi-pass)`,
+        reasoningDepth: `${getModelRoute('composition').thinkingLevel.toUpperCase()} thinking + peer handoffs`,
+        critic: `${getModelRoute('evaluation').primary} (7-axis structured critic)`,
         embeddings: 'gemini-embedding-2',
         voice: 'gemini-3.8-flash-tts',
       },
