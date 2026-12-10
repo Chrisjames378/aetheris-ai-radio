@@ -1812,7 +1812,7 @@ export async function synthesizeRadioDialogueAudio(
 
   try {
     const response = await ttsAi.models.generateContent({
-      model: 'gemini-3.8-flash-tts',
+      model: process.env.AETHERIS_TTS_MODEL?.trim() || 'gemini-3.8-flash-tts',
       contents: [
         {
           role: 'user',
@@ -1858,65 +1858,18 @@ export async function synthesizeRadioDialogueAudio(
       return null;
     }
     console.warn(
-      `v1beta generateContent TTS failed on ${station.id}, retrying via Interactions API:`,
+      `v1beta generateContent TTS failed on ${station.id}, falling back to Gemini Flash-Lite TTS:`,
       parsedErr.message
     );
   }
 
-  // Fallback 1: v1beta Interactions API multi-speaker TTS
-  try {
-    const interaction = await ttsAi.interactions.create({
-      model: 'gemini-3.8-flash-tts',
-      input: lines.map((line) => {
-        const host = line.speaker === hostA.name ? hostA : hostB;
-        return {
-          type: 'text' as const,
-          text: `${host.name}: ${line.text}`,
-          annotations: [
-            {
-              type: 'speech_metadata' as const,
-              speaker: host.name,
-              style: host.voiceStyle,
-            },
-          ],
-        };
-      }),
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: {
-          speakers: [
-            {
-              speaker: hostA.name,
-              voice: hostA.voiceName,
-            },
-            {
-              speaker: hostB.name,
-              voice: hostB.voiceName,
-            },
-          ],
-        },
-      },
-    });
-
-    const audio = interaction.output_audio;
-    if (audio?.data) {
-      return {
-        audioBase64: audio.data,
-        audioMimeType: audio.mime_type || 'audio/wav',
-      };
-    }
-  } catch (fallbackErr) {
-    console.warn(
-      `Interactions TTS fallback failed on ${station.id}, attempting gemini-3.8-flash-lite-tts:`,
-      parseGeminiError(fallbackErr).message
-    );
-  }
-
-  // Fallback 2: low-latency single-host readout via gemini-3.8-flash-lite-tts
+  // Gemini TTS is a GenerateContent-only model family (not Interactions API).
+  // Fall through directly to the documented Flash-Lite GenerateContent model.
+  // Fallback: low-latency single-host readout via gemini-3.8-flash-lite-tts
   try {
     const combinedTranscript = lines.map((l) => l.text).join(' ');
     const liteResponse = await ttsAi.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
+      model: process.env.AETHERIS_TTS_FALLBACK_MODEL?.trim() || 'gemini-3.8-flash-lite-tts',
       contents: [
         {
           role: 'user',
