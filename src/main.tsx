@@ -40,25 +40,43 @@ function StationGenerator({ onClose, onGenerate, generating }: { onClose: () => 
 }
 
 function ContactForm({ onClose }: { onClose: () => void }) {
+  const [sending, setSending] = useState(false);
+  const [status, setStatus] = useState('');
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setSending(true);
+    setStatus('');
+    const form = event.currentTarget;
+    const payload = Object.fromEntries(new FormData(form).entries());
+    try {
+      const response = await fetch('/api/contact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || 'Transmission could not be delivered.');
+      form.reset();
+      setStatus('TRANSMISSION SENT / THE COLLECTIVE HAS RECEIVED IT');
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Transmission could not be delivered.');
+    } finally {
+      setSending(false);
+    }
+  };
   return <div className="modal-backdrop" onMouseDown={onClose}><div className="contact-modal" onMouseDown={e => e.stopPropagation()}>
     <div className="generator-head"><div><span className="eyebrow"><Mic2 size={12} /> AETHERIS / CONTACT DESK</span><h2>Send a signal<br /><em>to the collective.</em></h2></div><button className="close-button" onClick={onClose}><X size={18} /></button></div>
-    <p className="generator-intro">Your message will be forwarded to <strong>aetheris.radio@gmail.com</strong>. Include a reply-to address if you would like a response.</p>
-    <form action="https://formsubmit.co/aetheris.radio@gmail.com" method="POST" target="_blank">
-      <input type="hidden" name="_subject" value="New Aetheris Radio contact" />
-      <input type="hidden" name="_captcha" value="false" />
-      <input type="hidden" name="_template" value="table" />
-      <input type="text" name="_honey" className="honey-field" tabIndex={-1} autoComplete="off" />
+    <p className="generator-intro">Your message is delivered by the Aetheris server to <strong>aetheris.radio@gmail.com</strong>. Include a reply-to address if you would like a response.</p>
+    <form onSubmit={handleSubmit}>
       <div className="contact-fields"><div><label className="field-label" htmlFor="contact-name">YOUR NAME</label><input id="contact-name" name="name" required placeholder="Listener / producer" /></div><div><label className="field-label" htmlFor="contact-email">REPLY-TO EMAIL</label><input id="contact-email" name="email" type="email" required placeholder="you@example.com" /></div></div>
       <label className="field-label" htmlFor="contact-subject">SUBJECT</label><input id="contact-subject" name="subject" required placeholder="Transmission question, feedback, collaboration..." />
       <label className="field-label" htmlFor="contact-message">MESSAGE</label><textarea id="contact-message" name="message" required rows={5} placeholder="Write your message to the Aetheris team..." />
-      <div className="generator-footer"><span><Radio size={14} /> SECURE FORM RELAY</span><button className="primary-btn" type="submit"><Play size={14} fill="currentColor" /> SEND TRANSMISSION</button></div>
+      <div className="generator-footer"><span><Radio size={14} /> {status || 'SERVER-SIDE DELIVERY'}</span><button className="primary-btn" type="submit" disabled={sending}>{sending ? 'SENDING...' : <><Play size={14} fill="currentColor" /> SEND TRANSMISSION</>}</button></div>
     </form>
-    <div className="contact-note">First-time relay setup may send a confirmation email to the destination address.</div>
+    <div className="contact-note">Delivery is protected by server-side validation. If email credentials are not configured yet, the form will report that state instead of losing the message.</div>
   </div></div>;
 }
 
 function App() {
   const [customStations, setCustomStations] = useState<Station[]>([]);
+  const [user, setUser] = useState<{ id: number; name: string | null; email: string | null; role: string } | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const allStations = [...seedStations, ...customStations];
   const [activeId, setActiveId] = useState('witchhouse');
   const [playing, setPlaying] = useState(false);
@@ -77,6 +95,40 @@ function App() {
   const station = allStations.find(item => item.id === activeId) ?? seedStations[0];
   const miniBars = useMemo(() => Array.from({ length: 24 }, (_, i) => 20 + ((i * 11) % 55)), []);
 
+  useEffect(() => {
+    fetch('/api/auth/me').then(response => response.json()).then(result => {
+      setUser(result.user ?? null);
+      setAuthLoading(false);
+    }).catch(() => setAuthLoading(false));
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    fetch('/api/stations/saved').then(response => response.json()).then(result => {
+      if (Array.isArray(result.stations)) setCustomStations(result.stations);
+    }).catch(() => undefined);
+  }, [user]);
+
+  const startLogin = () => {
+    window.location.assign(`/api/auth/login?origin=${encodeURIComponent(window.location.origin)}`);
+  };
+
+  const signOut = async () => {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    setUser(null);
+    setCustomStations([]);
+    setActiveId('witchhouse');
+  };
+
+  const saveStation = async (stationToSave: Station, prompt: string) => {
+    if (!user) return;
+    await fetch('/api/stations/saved', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...stationToSave, prompt }),
+    });
+  };
+
   const generateStation = (prompt: string, mood: string, bpm: number) => {
     setGenerating(true);
     window.setTimeout(() => {
@@ -88,6 +140,7 @@ function App() {
       const id = `forge-${Date.now()}`;
       const newStation: Station = { id, name: name.slice(0, 22), genre: `${mood.toLowerCase()} transmission`, frequency: `${108.1 + customStations.length * .2}`.slice(0, 5), color, listeners: '1', mood: `${mood.toLowerCase()} / bespoke`, track: `${name} // First Light`, artist: 'Aetheris Forge', bpm: String(bpm), key: ['Am', 'C#m', 'F#m', 'D', 'Gm'][customStations.length % 5], signal: 97 };
       setCustomStations(prev => [...prev, newStation]);
+      void saveStation(newStation, clean);
       setActiveId(id);
       setPlaying(true);
       setGeneratorOpen(false);
@@ -102,7 +155,7 @@ function App() {
     <div className="ambient ambient-a" /><div className="ambient ambient-b" />
     {generatorOpen && <StationGenerator onClose={() => !generating && setGeneratorOpen(false)} onGenerate={generateStation} generating={generating} />}
     {contactOpen && <ContactForm onClose={() => setContactOpen(false)} />}
-    <header className="topbar"><div className="brand"><div className="brand-mark"><Hexagon size={17} strokeWidth={1.8} /></div><div><div className="brand-name">AETHERIS</div><div className="brand-sub">HYBRID RADIO / 512 MODEL COLLECTIVE</div></div></div><nav>{nav.map(item => <button className={tab === item ? 'nav-active' : ''} onClick={() => setTab(item)} key={item}>{item}</button>)}</nav><div className="top-actions"><span className="live-pill"><i /> {statusText}</span><button className="icon-button"><Settings2 size={17} /></button><button className="icon-button mobile-menu"><Menu size={18} /></button></div></header>
+    <header className="topbar"><div className="brand"><div className="brand-mark"><Hexagon size={17} strokeWidth={1.8} /></div><div><div className="brand-name">AETHERIS</div><div className="brand-sub">HYBRID RADIO / 512 MODEL COLLECTIVE</div></div></div><nav>{nav.map(item => <button className={tab === item ? 'nav-active' : ''} onClick={() => setTab(item)} key={item}>{item}</button>)}</nav><div className="top-actions"><span className="live-pill"><i /> {statusText}</span><button className="account-chip" onClick={user ? signOut : startLogin}>{authLoading ? 'CHECKING...' : user ? `${(user.name || 'LISTENER').split(' ')[0].toUpperCase()} / SIGN OUT` : 'SIGN IN WITH MANUS'}</button><button className="icon-button"><Settings2 size={17} /></button><button className="icon-button mobile-menu"><Menu size={18} /></button></div></header>
     <main>
       {forgeNotice && <div className="forge-notice"><WandSparkles size={14} /> {forgeNotice}<span>COLLECTIVE HANDSHAKE COMPLETE</span></div>}
       <section className="hero-row"><div className="hero-copy"><div className="eyebrow"><span className="eyebrow-dot" /> TRANSMISSION 07:42:18 <span className="slash">/</span> YOUR LOCAL SIGNAL</div><h1>Find the frequency<br /><em>that finds you.</em></h1><p>Four continuously evolving stations. One living collective. Tune in and let the machine learn your mood.</p><div className="hero-actions"><button className="primary-btn" onClick={() => setPlaying(!playing)}>{playing ? <Pause size={16} /> : <Play size={16} fill="currentColor" />} {playing ? 'PAUSE BROADCAST' : 'START BROADCAST'}</button><button className="ghost-btn" onClick={() => setGeneratorOpen(true)}><WandSparkles size={15} /> CREATE WITH AI</button><button className="ghost-btn" onClick={() => setMoodFx(!moodFx)}><Waves size={15} /> MOOD FX <span className={moodFx ? 'toggle on' : 'toggle'}><i /></span></button></div></div><div className="hero-readout"><div className="readout-label">GLOBAL LISTENERS</div><div className="readout-number">15,648</div><div className="readout-meta"><span className="green">+8.4%</span> in the last 06 min</div><div className="micro-graph">{miniBars.map((h, i) => <i key={i} style={{ height: `${h}%` }} />)}</div></div></section>
