@@ -56,6 +56,8 @@ The 512 records (`H-001` through `H-512` in `server/collectiveRegistry.ts`) are 
 | Semantic recall | `gemini-embedding-2` | Embeddings | No generation-model fallback |
 | Spoken audio | `gemini-3.8-flash-tts` | TTS | `gemini-3.8-flash-lite-tts` |
 
+Patch evaluation runs as an independent two-model critic council by default: the routed evaluator (Neon by default) and a second opinion model (Argon by default) run in parallel. Their structured scores are averaged, next-focus votes are reconciled, and confidence is calibrated down when the models disagree. If one critic fails due to quota, model access or availability, the healthy result is retained. Set `AETHERIS_AI_COUNCIL_ENABLED=false` to disable the second call or `AETHERIS_AI_COUNCIL_MODEL` to choose another model. This is an actual second provider inference, not a synthetic H-### persona.
+
 Model identifiers and thinking-level support are maintained in `server/modelRouter.ts` and should be reviewed against Google's model lifecycle before upgrades. TTS uses `GenerateContent`; the Gemini 3.8 TTS models are not supported by the Interactions API. Runtime telemetry is available from `/api/ai/models/status` and `/api/health.aiModelRouting`.
 
 ### A. Harmonic Cluster — *Melody, Scale & Chord Architecture*
