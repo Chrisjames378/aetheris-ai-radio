@@ -82,16 +82,16 @@ const SUFFIXES = [
 
 const CLUSTER_SPECIALTIES: Record<ModelCluster, string[]> = {
   Synthesis: [
-    'Unison phase-locked oscillator detuning and sub-harmonic tracking',
-    'Non-linear waveshaper saturation and analog drift emulation',
-    'Dynamic envelope shaping and cross-modulated FM textures',
-    'Stereo comb filtering and resonant spectral sculpting',
+    'Unison phase-locked oscillator detuning, sub-harmonic tracking, and 4-bar modulation lanes',
+    'Non-linear waveshaper saturation, analog drift emulation, and filter envelope sculpting',
+    'Dynamic ADSR contouring and cross-modulated FM/subtractive spectral layering',
+    'Stereo comb filtering, multi-lane LFO depth trajectories, and resonant sweeps',
   ],
   Harmonic: [
-    'Modal minor voice-leading and extended suspended chord voicings',
-    'Microtonal tension resolution across nocturnal scales',
+    'Modal minor voice-leading, extended suspended chords, and calibrated melodic cohesion',
+    'Microtonal tension resolution and semantic memory recall across nocturnal scales',
     'Polyphonic pad voice allocation and counterpoint arpeggiation',
-    'Harmonic interval balancing between sub-bass and upper partials',
+    'Harmonic interval balancing between mono sub-bass and stereo upper partials',
   ],
   Rhythm: [
     'Swung 2-step micro-timing and syncopated ghost-snare placement',
@@ -100,22 +100,22 @@ const CLUSTER_SPECIALTIES: Record<ModelCluster, string[]> = {
     'Sidechain ducking envelope timing and tempo-locked delay subdivision',
   ],
   Broadcast: [
-    'Live cultural synthesis, nocturnal narrative framing, and host cadence',
-    'Listener prompt translation into musical and philosophical dialogue',
-    'Cross-station thematic continuity and dual-speaker conversational timing',
+    'Live cultural synthesis, nocturnal narrative framing, and dual-host TTS cadence',
+    'Listener prompt translation into musical directives and philosophical studio dialogue',
+    'Cross-station thematic continuity and real-time voice broadcast timing',
     'Spoken-word acoustic ducking coordination and track introductions',
   ],
   Mastering: [
-    'Multi-band loudness balance and low-end mono phase coherence',
-    'Algorithmic impulse reverb tail calibration and stereo width',
-    'Dynamic headroom preservation during heavy resonance sweeps',
-    'Spectral tilt optimization for continuous internet stream clarity',
+    'Multi-band loudness balance, headroom safety verification, and low-end mono phase coherence',
+    '3D HRTF PannerNode soundstage elevation, azimuth separation, and stereo width calibration',
+    'Dynamic headroom preservation during high-Q filter resonance and drive automation',
+    'Spectral tilt optimization for continuous 48kHz live internet stream clarity',
   ],
   Superintendent: [
-    'Cross-cluster consensus routing and patch evolution critique',
-    'Real-time task-force selection across 512 hybrid specialists',
-    'Long-horizon convergence auditing between synthesis cycles',
-    'Global broadcast scheduling and unified Super-Agent state synthesis',
+    'Gemini 4 Hydrogen XHIGH reasoning, cross-cluster quorum consensus, and evolution critique',
+    '5-axis calibrated Gemini Decision 1 scoring and semantic embedding memory retrieval',
+    'Long-horizon self-improvement synergy auditing across 512 hybrid specialists',
+    'Global broadcast scheduling and multi-pass mastering refinement orchestration',
   ],
 };
 

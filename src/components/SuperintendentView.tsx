@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -11,6 +12,7 @@ import {
   Link2,
   Play,
   RefreshCw,
+  Sparkles,
   Square,
 } from 'lucide-react';
 import {
@@ -21,10 +23,16 @@ import {
   ModelReasoningToken,
   StationGenre,
 } from '../types/radio';
+import { EvolutionDirectiveModal } from './EvolutionDirectiveModal';
 
 interface SuperintendentViewProps {
   collective: CollectiveStateSnapshot;
   onTriggerEvolution: (stationId: StationGenre, prompt?: string) => Promise<void>;
+  onRunConsensusCycle?: (
+    stationId: StationGenre,
+    directive?: string,
+    consensusThreshold?: number
+  ) => Promise<void>;
   isAudioActive: boolean;
   auditioningCycle: number | null;
   onAuditionEntry: (entry: EvolutionLogEntry) => Promise<void>;
@@ -124,6 +132,7 @@ function parseEntryInsights(entry: EvolutionLogEntry): EvolutionReasoningInsight
 export function SuperintendentView({
   collective,
   onTriggerEvolution,
+  onRunConsensusCycle,
   auditioningCycle,
   onAuditionEntry,
   onStopAudition,
@@ -132,6 +141,9 @@ export function SuperintendentView({
   const [historyFilter, setHistoryFilter] = useState<'all' | StationGenre>('all');
   const [customGoal, setCustomGoal] = useState('');
   const [running, setRunning] = useState(false);
+  const [runningConsensus, setRunningConsensus] = useState(false);
+  const [showEvolutionModal, setShowEvolutionModal] = useState(false);
+  const [consensusThreshold, setConsensusThreshold] = useState<number>(0.8);
   const [selectedCycleNumber, setSelectedCycleNumber] = useState<number | null>(
     null
   );
@@ -248,7 +260,7 @@ export function SuperintendentView({
   }, [chronologicalHistory]);
 
   const handleRunCycle = async () => {
-    if (running) return;
+    if (running || runningConsensus) return;
     setRunning(true);
     try {
       await onTriggerEvolution(targetStation, customGoal.trim() || undefined);
@@ -256,6 +268,26 @@ export function SuperintendentView({
       setSelectedCycleNumber(null);
     } finally {
       setRunning(false);
+    }
+  };
+
+  const handleRunConsensus = async () => {
+    if (running || runningConsensus) return;
+    setRunningConsensus(true);
+    try {
+      if (onRunConsensusCycle) {
+        await onRunConsensusCycle(
+          targetStation,
+          customGoal.trim() || undefined,
+          consensusThreshold
+        );
+      } else {
+        await onTriggerEvolution(targetStation, customGoal.trim() || undefined);
+      }
+      setCustomGoal('');
+      setSelectedCycleNumber(null);
+    } finally {
+      setRunningConsensus(false);
     }
   };
 
@@ -348,13 +380,28 @@ export function SuperintendentView({
                 <span>{running ? 'Running Cycle...' : 'Run Cycle'}</span>
               </button>
             </div>
-            <input
-              type="text"
-              value={customGoal}
-              onChange={(e) => setCustomGoal(e.target.value)}
-              placeholder="Optional collective directive or radio topic..."
-              className="rounded-md border border-white/12 bg-[#0B0D11] px-3 py-2 text-xs text-[#F1F3F5] placeholder-[#6E7781] focus:border-amber-500 focus:outline-none"
-            />
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={customGoal}
+                onChange={(e) => setCustomGoal(e.target.value)}
+                placeholder="Optional collective directive or radio topic..."
+                className="min-w-0 flex-1 rounded-md border border-white/12 bg-[#0B0D11] px-3 py-2 text-xs text-[#F1F3F5] placeholder-[#6E7781] focus:border-amber-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowEvolutionModal(true)}
+                disabled={
+                  running ||
+                  runningConsensus ||
+                  collective.stations[targetStation].isSynthesizing
+                }
+                className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/45 bg-amber-500/12 px-3 py-2 text-xs font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Sonic Moods</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -379,6 +426,297 @@ export function SuperintendentView({
           </div>
         </div>
       </section>
+
+      {/* 512-Model Swarm Consensus & Self-Improvement Protocol */}
+      {(() => {
+        const swarm = collective.swarmArchitecture;
+        const latestTelemetry =
+          swarm?.recentConsensus?.find((c) => c.stationId === targetStation) ??
+          swarm?.recentConsensus?.[0] ??
+          collective.evolutionLog.find((e) => e.consensusTelemetry)?.consensusTelemetry;
+        const activeChainId = swarm?.interactionChains?.[targetStation];
+        const avgConsensusPct = Math.round(
+          (swarm?.averageConsensusScore ?? 0.84) * 100
+        );
+        const cumulativeGain = swarm?.cumulativeSelfImprovementGain ?? 0;
+
+        return (
+          <section
+            aria-label="512-model swarm consensus and self-improvement protocol"
+            className="rounded-lg border border-white/8 bg-[#111419]/88 p-6 backdrop-blur-[2px]"
+          >
+            <div className="flex flex-col justify-between gap-4 border-b border-white/8 pb-4 lg:flex-row lg:items-center">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#8B949E]">
+                  <span className="font-medium text-amber-400">
+                    Swarm Quorum Protocol
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>Gemini 4 Hydrogen Interactions Chain</span>
+                  {activeChainId && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono text-[11px] text-[#D1D5DB]">
+                        Chain {activeChainId.slice(0, 14)}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <h2 className="mt-1 font-display text-base font-semibold text-[#F1F3F5]">
+                  6-Cluster Consensus & Continuous Self-Improvement
+                </h2>
+                <p className="mt-0.5 text-xs text-[#8B949E]">
+                  Evaluates cluster agreement via Gemini Decision 1 + acoustic rules, re-chains refinement on dissent, and updates peer synergy weights.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <div
+                  role="group"
+                  aria-label="Consensus quorum threshold"
+                  className="inline-flex rounded-md border border-white/10 bg-[#0B0D11] p-0.5"
+                >
+                  {([0.75, 0.8, 0.85] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setConsensusThreshold(t)}
+                      className={`rounded px-2.5 py-1 font-mono text-xs tabular-nums transition-colors whitespace-nowrap shrink-0 ${
+                        consensusThreshold === t
+                          ? 'bg-[#1D222B] text-amber-300'
+                          : 'text-[#8B949E] hover:text-[#F1F3F5]'
+                      }`}
+                    >
+                      {Math.round(t * 100)}% Quorum
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleRunConsensus()}
+                  disabled={
+                    running ||
+                    runningConsensus ||
+                    collective.stations[targetStation].isSynthesizing
+                  }
+                  className="inline-flex items-center gap-2 rounded-md border border-amber-500/50 bg-amber-500/15 px-3.5 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <Cpu
+                    className={`h-3.5 w-3.5 ${runningConsensus ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {runningConsensus ? 'Converging Swarm...' : 'Run Swarm Consensus'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
+              <div className="rounded-md border border-white/8 bg-[#0B0D11] p-3">
+                <div className="text-[11px] text-[#8B949E]">Active Swarm Nodes</div>
+                <div className="mt-1 font-mono text-lg font-semibold text-[#F1F3F5] tabular-nums">
+                  {swarm?.totalModels ?? collective.totalModels}
+                </div>
+              </div>
+              <div className="rounded-md border border-white/8 bg-[#0B0D11] p-3">
+                <div className="text-[11px] text-[#8B949E]">Mean Cluster Consensus</div>
+                <div className="mt-1 font-mono text-lg font-semibold text-amber-300 tabular-nums">
+                  {avgConsensusPct}%
+                </div>
+              </div>
+              <div className="rounded-md border border-white/8 bg-[#0B0D11] p-3">
+                <div className="text-[11px] text-[#8B949E]">Cumulative Self-Gain</div>
+                <div className="mt-1 font-mono text-lg font-semibold text-emerald-400 tabular-nums">
+                  +{(cumulativeGain * 100).toFixed(1)}%
+                </div>
+              </div>
+              <div className="rounded-md border border-white/8 bg-[#0B0D11] p-3">
+                <div className="text-[11px] text-[#8B949E]">Last Cycle Quorum</div>
+                <div className="mt-1 font-mono text-lg font-semibold text-[#F1F3F5] tabular-nums">
+                  {latestTelemetry
+                    ? `${Math.round(latestTelemetry.consensusScore * 100)}% (${
+                        latestTelemetry.refinementPasses > 0 ? 'Refined' : 'Locked'
+                      })`
+                    : 'Seed Ready'}
+                </div>
+              </div>
+            </div>
+
+            {swarm?.modelStack && (
+              <div className="mt-3 grid grid-cols-2 gap-2.5 rounded-md border border-white/6 bg-[#0B0D11]/85 px-3.5 py-2.5 text-[11px] sm:grid-cols-5">
+                <div className="min-w-0">
+                  <div className="text-[#6E7781]">Orchestration</div>
+                  <div className="truncate font-mono text-[#F1F3F5]">
+                    {swarm.modelStack.orchestration}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[#6E7781]">Reasoning Depth</div>
+                  <div className="truncate font-mono text-amber-300">
+                    {swarm.modelStack.reasoningDepth}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[#6E7781]">Calibrated Critic</div>
+                  <div className="truncate font-mono text-cyan-300">
+                    {swarm.modelStack.critic}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[#6E7781]">Semantic Memory</div>
+                  <div className="truncate font-mono text-emerald-300">
+                    {swarm.modelStack.embeddings}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[#6E7781]">Broadcast Voice</div>
+                  <div className="truncate font-mono text-[#D1D5DB]">
+                    {swarm.modelStack.voice}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Cross-Cluster Coupling Matrix & Adaptive Station Policy */}
+            {(swarm?.clusterCouplingScores || swarm?.adaptiveDirectiveBias?.[targetStation]) && (
+              <div className="mt-3 space-y-2.5 rounded-md border border-white/6 bg-[#0B0D11]/75 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-medium text-[#D1D5DB]">
+                    Cross-Cluster Coupling Matrix
+                  </span>
+                  <div className="flex flex-wrap items-center gap-3 font-mono text-[#8B949E] tabular-nums">
+                    {typeof swarm?.totalRefinementPasses === 'number' && (
+                      <span>Pass-2 Refinements: {swarm.totalRefinementPasses}</span>
+                    )}
+                    {typeof swarm?.averageThinkingTokens === 'number' && (
+                      <span className="text-emerald-300">
+                        Mean Thinking: {swarm.averageThinkingTokens} tok
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {swarm?.clusterCouplingScores && swarm.clusterCouplingScores.length > 0 && (
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                    {swarm.clusterCouplingScores.map((edge) => (
+                      <div
+                        key={edge.pair}
+                        className="rounded border border-white/8 bg-[#12161E] px-2.5 py-1.5"
+                      >
+                        <div className="truncate font-mono text-[10px] text-[#9CA3AF]">
+                          {edge.pair}
+                        </div>
+                        <div className="mt-1 flex items-center justify-between gap-2 font-mono text-xs tabular-nums">
+                          <span className="text-cyan-300 font-semibold">
+                            {edge.score.toFixed(2)}x
+                          </span>
+                          <div className="h-1 flex-1 overflow-hidden rounded bg-white/8">
+                            <div
+                              className="h-full bg-cyan-400"
+                              style={{
+                                width: `${Math.min(100, Math.round((edge.score / 2.2) * 100))}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {swarm?.adaptiveDirectiveBias?.[targetStation] && (
+                  <div className="border-t border-white/6 pt-2 text-[11px] text-[#D1D5DB]">
+                    <span className="font-mono text-amber-400">
+                      Next Cycle Bias ({targetStation.replace('_', ' ')}):{' '}
+                    </span>
+                    {swarm.adaptiveDirectiveBias[targetStation]}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 6-Cluster Quorum Breakdown */}
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {CLUSTER_ROTATION.map((cluster) => {
+                const vote = latestTelemetry?.activeClusterVotes?.find(
+                  (v) => v.cluster === cluster
+                );
+                const count =
+                  swarm?.clusterCounts?.[cluster] ??
+                  (cluster === 'Superintendent' ? 32 : 96);
+                const avgSyn = swarm?.clusterAverageSynergy?.[cluster] ?? 1.0;
+                const agreementPct = vote
+                  ? Math.round(vote.agreementScore * 100)
+                  : Math.round(avgConsensusPct);
+                const stanceLabel = vote
+                  ? vote.stance === 'refined'
+                    ? 'Refined'
+                    : vote.stance === 'dissenting'
+                      ? 'Dissenting'
+                      : 'Approved'
+                  : 'Aligned';
+                const stanceClass =
+                  vote?.stance === 'dissenting'
+                    ? 'text-red-400'
+                    : vote?.stance === 'refined'
+                      ? 'text-amber-300'
+                      : 'text-emerald-400';
+
+                return (
+                  <div
+                    key={cluster}
+                    className="rounded-md border border-white/8 bg-[#0B0D11] p-3.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#F1F3F5]">
+                        {cluster} Cluster
+                      </span>
+                      <span className={`font-mono text-[11px] ${stanceClass}`}>
+                        {stanceLabel} · {agreementPct}%
+                      </span>
+                    </div>
+
+                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded bg-white/8">
+                      <div
+                        className={`h-full rounded transition-all duration-300 ${
+                          vote?.stance === 'dissenting'
+                            ? 'bg-red-500'
+                            : vote?.stance === 'refined'
+                              ? 'bg-amber-400'
+                              : 'bg-emerald-400'
+                        }`}
+                        style={{ width: `${Math.min(100, Math.max(8, agreementPct))}%` }}
+                      />
+                    </div>
+
+                    <div className="mt-2 flex items-center justify-between font-mono text-[11px] text-[#8B949E] tabular-nums">
+                      <span>
+                        {count} nodes{vote ? ` · Lead ${vote.leadModelId}` : ''}
+                      </span>
+                      <span>Synergy {avgSyn.toFixed(2)}x</span>
+                    </div>
+
+                    {vote?.rationale && (
+                      <p className="mt-1.5 truncate text-[11px] text-[#9CA3AF]">
+                        {vote.rationale}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {latestTelemetry?.policyAdjustment && (
+              <div className="mt-3 rounded border border-white/6 bg-[#0B0D11]/70 px-3 py-2 text-xs text-[#9CA3AF]">
+                <span className="font-mono text-amber-400">Policy Update: </span>
+                {latestTelemetry.policyAdjustment}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Evolutionary History Slider */}
       <section
@@ -867,6 +1205,9 @@ export function SuperintendentView({
                   <span aria-hidden="true">·</span>
                   <span className="font-mono text-[#9CA3AF]">
                     Engine: {parsedInsights.modelUsed}
+                    {parsedInsights.thinkingLevelUsed
+                      ? ` · ${parsedInsights.thinkingLevelUsed.toUpperCase()}`
+                      : ''}
                   </span>
                   {typeof parsedInsights.thoughtsTokenCount === 'number' &&
                     parsedInsights.thoughtsTokenCount > 0 && (
@@ -874,6 +1215,23 @@ export function SuperintendentView({
                         <span aria-hidden="true">·</span>
                         <span className="font-mono text-emerald-400 tabular-nums">
                           {parsedInsights.thoughtsTokenCount} thinking tokens
+                        </span>
+                      </>
+                    )}
+                  {parsedInsights.multiPassRefined && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono text-cyan-300">
+                        Pass-2 Mastering Refined
+                      </span>
+                    </>
+                  )}
+                  {parsedInsights.automationLanesSynthesized &&
+                    parsedInsights.automationLanesSynthesized.length > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono text-amber-300 tabular-nums">
+                          {parsedInsights.automationLanesSynthesized.length}x 4-Bar Automation Lanes
                         </span>
                       </>
                     )}
@@ -887,18 +1245,144 @@ export function SuperintendentView({
                 </p>
               </div>
 
-              <div className="border-t border-white/8 pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
-                <h3 className="text-xs font-medium text-[#9CA3AF]">
-                  Collective Memory Influence
-                </h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-[#D1D5DB]">
-                  {parsedInsights.memoryInfluence}
-                </p>
-                <div className="mt-3 font-mono text-[11px] text-[#8B949E]">
-                  Deltas: {selectedEntry.parameterDeltas.join(' · ')}
+              <div className="border-t border-white/8 pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0 space-y-3">
+                <div>
+                  <h3 className="text-xs font-medium text-[#9CA3AF]">
+                    Collective Memory Influence
+                  </h3>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#D1D5DB]">
+                    {parsedInsights.memoryInfluence}
+                  </p>
+                  <div className="mt-2 font-mono text-[11px] text-[#8B949E]">
+                    Deltas: {selectedEntry.parameterDeltas.join(' · ')}
+                  </div>
                 </div>
+
+                {parsedInsights.decisionEvaluation && (
+                  <div className="border-t border-white/8 pt-2.5">
+                    <div className="text-[11px] font-medium text-[#9CA3AF]">
+                      Calibrated Critic ({parsedInsights.decisionEvaluation.modelUsed})
+                    </div>
+                    <div className="mt-1.5 grid grid-cols-2 gap-2 font-mono text-[11px] tabular-nums">
+                      <div>
+                        <span className="text-[#8B949E]">Genre Fit: </span>
+                        <span className="text-cyan-300">
+                          {Math.round(parsedInsights.decisionEvaluation.genreFitScore * 100)}%
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[#8B949E]">Headroom Safe: </span>
+                        <span className="text-emerald-400">
+                          {Math.round(parsedInsights.decisionEvaluation.headroomSafeProb * 100)}%
+                        </span>
+                      </div>
+                      {typeof parsedInsights.decisionEvaluation.melodicCohesionScore === 'number' && (
+                        <div>
+                          <span className="text-[#8B949E]">Melodic Cohesion: </span>
+                          <span className="text-amber-300">
+                            {Math.round(parsedInsights.decisionEvaluation.melodicCohesionScore * 100)}%
+                          </span>
+                        </div>
+                      )}
+                      {typeof parsedInsights.decisionEvaluation.spatialClarityProb === 'number' && (
+                        <div>
+                          <span className="text-[#8B949E]">3D Spatial Clarity: </span>
+                          <span className="text-emerald-300">
+                            {Math.round(parsedInsights.decisionEvaluation.spatialClarityProb * 100)}%
+                          </span>
+                        </div>
+                      )}
+                      {typeof parsedInsights.decisionEvaluation.dynamicContrastProb === 'number' && (
+                        <div>
+                          <span className="text-[#8B949E]">Dynamic Contrast: </span>
+                          <span className="text-amber-200">
+                            {Math.round(parsedInsights.decisionEvaluation.dynamicContrastProb * 100)}%
+                          </span>
+                        </div>
+                      )}
+                      {typeof parsedInsights.decisionEvaluation.djMixReadinessScore === 'number' && (
+                        <div>
+                          <span className="text-[#8B949E]">DJ Mix Ready: </span>
+                          <span className="text-cyan-200">
+                            {Math.round(parsedInsights.decisionEvaluation.djMixReadinessScore * 100)}%
+                          </span>
+                        </div>
+                      )}
+                      <div className="col-span-2 text-[#D1D5DB]">
+                        <span className="text-[#8B949E]">Next Focus: </span>
+                        {parsedInsights.decisionEvaluation.recommendedFocus}
+                        <span className="text-[#6E7781]">
+                          {' '}
+                          ({Math.round(parsedInsights.decisionEvaluation.confidence * 100)}% conf)
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {parsedInsights.refinementDeltaSummary && (
+                  <div className="border-t border-white/8 pt-2.5 font-mono text-[11px] text-cyan-300 tabular-nums">
+                    Pass-2 Deltas: {parsedInsights.refinementDeltaSummary}
+                  </div>
+                )}
+
+                {parsedInsights.semanticMemoryMatches &&
+                  parsedInsights.semanticMemoryMatches.length > 0 && (
+                    <div className="border-t border-white/8 pt-2.5">
+                      <div className="text-[11px] font-medium text-[#9CA3AF]">
+                        Semantic Recall (Gemini Embedding 2)
+                      </div>
+                      <div className="mt-1 font-mono text-[11px] text-[#D1D5DB]">
+                        {parsedInsights.semanticMemoryMatches.join(' · ')}
+                      </div>
+                    </div>
+                  )}
               </div>
             </div>
+
+            {/* Inter-Model Peer Debate & Critique Handoffs */}
+            {parsedInsights.interModelHandoffs &&
+              parsedInsights.interModelHandoffs.length > 0 && (
+                <div className="border-b border-white/8 px-6 py-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-[#9CA3AF]">
+                      Inter-Model Peer Critique & Handoff Negotiation ({parsedInsights.interModelHandoffs.length})
+                    </span>
+                    <span className="font-mono text-[11px] text-emerald-400">
+                      Cross-Cluster Consensus Chain
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                    {parsedInsights.interModelHandoffs.map((h, idx) => (
+                      <div
+                        key={`${h.fromCluster}-${h.toCluster}-${idx}`}
+                        className="rounded-md border border-white/8 bg-[#0B0D11]/90 p-3 text-xs space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                          <div className="flex items-center gap-1.5 text-amber-300 min-w-0 truncate">
+                            <span>{h.fromCluster}</span>
+                            <span className="text-[#6E7781]">({h.fromModelId})</span>
+                            <ArrowRight className="h-3 w-3 shrink-0 text-[#8B949E]" aria-hidden="true" />
+                            <span className="text-cyan-300">{h.toCluster}</span>
+                            <span className="text-[#6E7781]">({h.toModelId})</span>
+                          </div>
+                          <span className="text-emerald-400 tabular-nums shrink-0">
+                            +{Math.round(h.synergyBoost * 100)}%
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#9CA3AF]">
+                          <span className="text-[#D1D5DB]">Proposal: </span>
+                          {h.critiqueOrProposal}
+                        </p>
+                        <p className="text-[11px] text-[#D1D5DB]">
+                          <span className="text-emerald-400">Resolved: </span>
+                          {h.resolution}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
             {/* Parsed Per-Model Reasoning Token Stream */}
             <div className="px-6 py-4 border-b border-white/8 flex items-center justify-between gap-4">
@@ -1256,6 +1740,31 @@ export function SuperintendentView({
           </div>
         </div>
       </section>
+
+      <EvolutionDirectiveModal
+        isOpen={showEvolutionModal}
+        onClose={() => setShowEvolutionModal(false)}
+        stationId={targetStation}
+        onSelectStation={setTargetStation}
+        stationNames={{
+          witchhouse: collective.stations.witchhouse.name,
+          wave: collective.stations.wave.name,
+          future_garage: collective.stations.future_garage.name,
+          progressive_trance: collective.stations.progressive_trance.name,
+        }}
+        initialDirective={customGoal}
+        isSynthesizing={collective.stations[targetStation].isSynthesizing}
+        onSubmitEvolution={async (stId, directiveText, quorumThreshold) => {
+          setConsensusThreshold(quorumThreshold);
+          if (onRunConsensusCycle) {
+            await onRunConsensusCycle(stId, directiveText, quorumThreshold);
+          } else {
+            await onTriggerEvolution(stId, directiveText);
+          }
+          setCustomGoal('');
+          setSelectedCycleNumber(null);
+        }}
+      />
     </div>
   );
 }

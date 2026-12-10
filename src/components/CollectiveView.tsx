@@ -6,6 +6,7 @@ import {
   RegionalMoodBucket,
   StationGenre,
   StationState,
+  SwarmArchitectureSummary,
   WorldRegionId,
   WsConnectionHealth,
 } from '../types/radio';
@@ -27,6 +28,7 @@ interface CollectiveViewProps {
     trackId: string,
     vote: 'up' | 'down'
   ) => Promise<void>;
+  swarmArchitecture?: SwarmArchitectureSummary;
 }
 
 interface ModelsResponse {
@@ -66,6 +68,7 @@ export function CollectiveView({
   onChangeListenerRegion,
   userVotes,
   onVoteTrack,
+  swarmArchitecture,
 }: CollectiveViewProps) {
   const [query, setQuery] = useState('');
   const [cluster, setCluster] = useState<'all' | ModelCluster>('all');
@@ -178,6 +181,111 @@ export function CollectiveView({
           </select>
         </div>
       </div>
+
+      {swarmArchitecture && (
+        <div
+          aria-label="Swarm cluster synergy summary"
+          className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6"
+        >
+          {(
+            [
+              'Superintendent',
+              'Synthesis',
+              'Harmonic',
+              'Rhythm',
+              'Broadcast',
+              'Mastering',
+            ] as ModelCluster[]
+          ).map((c) => (
+            <div
+              key={c}
+              className="rounded-md border border-white/8 bg-[#111419]/88 px-3.5 py-2.5 backdrop-blur-[2px]"
+            >
+              <div className="text-xs font-medium text-[#D1D5DB]">{c}</div>
+              <div className="mt-1 flex items-baseline justify-between font-mono text-xs tabular-nums">
+                <span className="text-[#8B949E]">
+                  {swarmArchitecture.clusterCounts[c] ?? 0} nodes
+                </span>
+                <span className="text-emerald-400">
+                  {(swarmArchitecture.clusterAverageSynergy[c] ?? 1).toFixed(2)}x
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {swarmArchitecture &&
+        (swarmArchitecture.modelStack || swarmArchitecture.clusterCouplingScores) && (
+          <div
+            aria-label="AI model tier stack and cross-cluster coupling"
+            className="rounded-lg border border-white/8 bg-[#111419]/88 backdrop-blur-[2px] p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-[#F1F3F5]">
+                Inter-Model Stack & Cross-Cluster Coupling
+              </span>
+              <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                Mean Consensus {Math.round(swarmArchitecture.averageConsensusScore * 100)}% ·{' '}
+                {swarmArchitecture.totalRefinementPasses ?? 0} Pass-2 Refinements
+              </span>
+            </div>
+
+            {swarmArchitecture.modelStack && (
+              <div className="grid grid-cols-2 gap-2.5 rounded border border-white/6 bg-[#0B0D11] px-3 py-2 text-[11px] sm:grid-cols-5">
+                <div className="min-w-0">
+                  <div className="text-[#6E7781]">Orchestration</div>
+                  <div className="truncate font-mono text-[#F1F3F5]">
+                    {swarmArchitecture.modelStack.orchestration}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[#6E7781]">Reasoning Depth</div>
+                  <div className="truncate font-mono text-amber-300">
+                    {swarmArchitecture.modelStack.reasoningDepth}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[#6E7781]">Calibrated Critic</div>
+                  <div className="truncate font-mono text-cyan-300">
+                    {swarmArchitecture.modelStack.critic}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[#6E7781]">Semantic Memory</div>
+                  <div className="truncate font-mono text-emerald-300">
+                    {swarmArchitecture.modelStack.embeddings}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[#6E7781]">Broadcast Voice</div>
+                  <div className="truncate font-mono text-[#D1D5DB]">
+                    {swarmArchitecture.modelStack.voice}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {swarmArchitecture.clusterCouplingScores &&
+              swarmArchitecture.clusterCouplingScores.length > 0 && (
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                  {swarmArchitecture.clusterCouplingScores.map((edge) => (
+                    <div
+                      key={edge.pair}
+                      className="rounded border border-white/8 bg-[#0B0D11] px-2.5 py-1.5"
+                    >
+                      <div className="truncate font-mono text-[10px] text-[#9CA3AF]">
+                        {edge.pair}
+                      </div>
+                      <div className="mt-0.5 font-mono text-xs font-semibold text-cyan-300 tabular-nums">
+                        {edge.score.toFixed(2)}x coupling
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+          </div>
+        )}
 
       {/* Cluster Filter Tabs */}
       <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-white/8 bg-[#111419]/88 backdrop-blur-[2px] p-2">

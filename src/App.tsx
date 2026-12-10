@@ -6,9 +6,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { synthEngine } from './audio/HybridSynthEngine';
+import { AiDjConsoleModal } from './components/AiDjConsoleModal';
 import { CollectiveView } from './components/CollectiveView';
 import { LiveBroadcastView } from './components/LiveBroadcastView';
+import { MidiControllerModal } from './components/MidiControllerModal';
 import { MoodReactiveBackgroundCanvas } from './components/MoodReactiveBackgroundCanvas';
+import { ProductionBreakdownModal } from './components/ProductionBreakdownModal';
 import { SuperintendentView } from './components/SuperintendentView';
 import { SynthStudioView } from './components/SynthStudioView';
 import { TopBar, WorkspaceTab } from './components/TopBar';
@@ -25,6 +28,7 @@ import {
   StationStreamTelemetry,
   StemMixerState,
   SynthPatch,
+  VisualizerMode,
   WorldRegionId,
   WsConnectionHealth,
 } from './types/radio';
@@ -115,6 +119,25 @@ export default function App() {
     } catch {
       return true;
     }
+  });
+  const [showAiDjModal, setShowAiDjModal] = useState(false);
+  const [showMidiModal, setShowMidiModal] = useState(false);
+  const [showProductionModal, setShowProductionModal] = useState(false);
+  const [visualizerMode, setVisualizerMode] = useState<VisualizerMode>(() => {
+    try {
+      const saved = window.localStorage.getItem('aetheris_visualizer_mode_v1');
+      if (
+        saved === 'fft' ||
+        saved === 'circular_oscilloscope' ||
+        saved === 'matrix_waterfall' ||
+        saved === 'webgl_3d_spectrum'
+      ) {
+        return saved;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return 'fft';
   });
   const [streamTelemetry, setStreamTelemetry] = useState<Record<
     StationGenre,
@@ -400,6 +423,7 @@ export default function App() {
             convergenceMode,
             activeTaskForceIds,
             stationMemory,
+            swarmArchitecture,
           } = event.payload;
           if (
             prev.evolutionLog.some((e) => e.cycleNumber === entry.cycleNumber)
@@ -412,6 +436,7 @@ export default function App() {
             convergenceMode,
             activeTaskForceIds,
             stationMemory: stationMemory ?? prev.stationMemory,
+            swarmArchitecture: swarmArchitecture ?? prev.swarmArchitecture,
             evolutionLog: [entry, ...prev.evolutionLog].slice(0, 60),
           };
         }
@@ -472,6 +497,7 @@ export default function App() {
           return {
             ...prev,
             autoDj: event.payload.autoDj,
+            ...(event.payload.djQueue ? { djQueue: event.payload.djQueue } : {}),
           };
         }
 
@@ -607,6 +633,40 @@ export default function App() {
     []
   );
 
+  const handleRunConsensusCycle = useCallback(
+    async (
+      stationId: StationGenre,
+      directive?: string,
+      consensusThreshold = 0.78
+    ) => {
+      setErrorBanner(null);
+      const res = await fetch('/api/swarm/consensus-cycle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stationId, directive, consensusThreshold }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setErrorBanner(
+          body.error || `Swarm consensus cycle failed (${res.status}).`
+        );
+      } else {
+        const data = await res.json().catch(() => null);
+        if (data?.architecture) {
+          setCollective((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  swarmArchitecture: data.architecture,
+                }
+              : prev
+          );
+        }
+      }
+    },
+    []
+  );
+
   const handleSendListenerChat = useCallback(
     async (stationId: StationGenre, message: string) => {
       setErrorBanner(null);
@@ -711,6 +771,13 @@ export default function App() {
           spatial: partial.spatial
             ? { ...(st.currentPatch.spatial || {}), ...partial.spatial }
             : st.currentPatch.spatial,
+          lfoMatrix: partial.lfoMatrix
+            ? { ...(st.currentPatch.lfoMatrix || {}), ...partial.lfoMatrix }
+            : st.currentPatch.lfoMatrix,
+          wavetableIndex:
+            typeof partial.wavetableIndex === 'number'
+              ? partial.wavetableIndex
+              : st.currentPatch.wavetableIndex,
         };
         if (stationId === activeStationRef.current) {
           synthEngine.setStationPatch(stationId, updatedPatch);
@@ -741,6 +808,34 @@ export default function App() {
     },
     []
   );
+
+  // Sync incoming Web MIDI hardware CC knobs to active station synth patch
+  useEffect(() => {
+    return synthEngine.subscribeMidiModulation((target, normVal) => {
+      const stId = activeStationRef.current;
+      if (target === 'filterCutoff') {
+        handleUpdatePatch(stId, {
+          filterCutoff: Math.round(240 + Math.pow(normVal, 1.8) * 6260),
+        });
+      } else if (target === 'filterResonance') {
+        handleUpdatePatch(stId, {
+          filterResonance: Number((0.5 + normVal * 11.5).toFixed(1)),
+        });
+      } else if (target === 'wavetableIndex') {
+        handleUpdatePatch(stId, {
+          wavetableIndex: Number(normVal.toFixed(2)),
+        });
+      } else if (target === 'lfoDepth') {
+        handleUpdatePatch(stId, {
+          lfoDepth: Math.round(normVal * 1600),
+        });
+      } else if (target === 'drive') {
+        handleUpdatePatch(stId, {
+          drive: Number((normVal * 0.85).toFixed(2)),
+        });
+      }
+    });
+  }, [handleUpdatePatch]);
 
   const handleToggleRecord = useCallback(async () => {
     if (isRecording) {
@@ -877,6 +972,22 @@ export default function App() {
   );
 
   const handleUpdateAutoDj = useCallback((partial: Partial<AutoDjConfig>) => {
+    setCollective((prev) =>
+      prev
+        ? {
+            ...prev,
+            autoDj: {
+              ...(prev.autoDj ?? {
+                enabled: true,
+                intervalBars: 8,
+                mode: 'mood_morph',
+                lastTransitionAt: null,
+              }),
+              ...partial,
+            },
+          }
+        : prev
+    );
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(
         JSON.stringify({
@@ -884,6 +995,81 @@ export default function App() {
           config: partial,
         })
       );
+    } else {
+      void fetch('/api/dj/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(partial),
+      });
+    }
+  }, []);
+
+  const handleProduceNextTrack = useCallback(
+    async (stationId?: StationGenre, prompt?: string) => {
+      setErrorBanner(null);
+      const res = await fetch('/api/dj/produce-next', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stationId, prompt }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setErrorBanner(
+          body.error || `AI DJ track production failed (${res.status}).`
+        );
+      } else {
+        const data = await res.json().catch(() => null);
+        if (data?.autoDj || data?.djQueue) {
+          setCollective((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  autoDj: data.autoDj ?? prev.autoDj,
+                  djQueue: data.djQueue ?? prev.djQueue,
+                }
+              : prev
+          );
+        }
+      }
+    },
+    []
+  );
+
+  const handleEnqueueDjTrack = useCallback(
+    async (stationId: StationGenre, title?: string, prompt?: string) => {
+      const res = await fetch('/api/dj/queue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stationId,
+          title,
+          prompt,
+          requestedBy: user?.displayName?.split(' ')[0] || 'Producer Deck',
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.djQueue) {
+          setCollective((prev) =>
+            prev ? { ...prev, djQueue: data.djQueue } : prev
+          );
+        }
+      }
+    },
+    [user]
+  );
+
+  const handleRemoveQueueItem = useCallback(async (id: string) => {
+    const res = await fetch(`/api/dj/queue/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      if (data?.djQueue) {
+        setCollective((prev) =>
+          prev ? { ...prev, djQueue: data.djQueue } : prev
+        );
+      }
     }
   }, []);
 
@@ -898,6 +1084,52 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const handleChangeVisualizerMode = useCallback((mode: VisualizerMode) => {
+    setVisualizerMode(mode);
+    try {
+      window.localStorage.setItem('aetheris_visualizer_mode_v1', mode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    const stationOrder: StationGenre[] = [
+      'witchhouse',
+      'wave',
+      'future_garage',
+      'progressive_trance',
+    ];
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        tag === 'BUTTON' ||
+        tag === 'A' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        void handleToggleAudio();
+        return;
+      }
+      if (e.key >= '1' && e.key <= '4') {
+        const nextStation = stationOrder[Number(e.key) - 1];
+        if (nextStation) {
+          handleSelectStation(nextStation);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleToggleAudio, handleSelectStation]);
 
   const activeError = errorBanner || cloudError;
 
@@ -922,10 +1154,15 @@ export default function App() {
           onMasterVolumeChange={handleMasterVolumeChange}
           showMoodCanvas={showMoodCanvas}
           onToggleMoodCanvas={handleToggleMoodCanvas}
+          visualizerMode={visualizerMode}
+          onChangeVisualizerMode={handleChangeVisualizerMode}
           authUser={user}
           authBusy={authBusy}
           onSignIn={() => void signIn()}
           onSignOut={() => void signOutUser()}
+          onOpenAiDjModal={() => setShowAiDjModal(true)}
+          onOpenMidiModal={() => setShowMidiModal(true)}
+          aiDjActive={collective?.autoDj?.enabled ?? true}
         />
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 px-3.5 py-4 sm:px-6 sm:py-6">
@@ -1003,6 +1240,7 @@ export default function App() {
             isRecording={isRecording}
             onToggleRecord={handleToggleRecord}
             onTriggerEvolution={handleTriggerEvolution}
+            onRunConsensusCycle={handleRunConsensusCycle}
             onSendListenerChat={handleSendListenerChat}
             onPlayMessageAudio={handlePlayMessageAudio}
             onOpenSynthStudio={() => setActiveTab('synth')}
@@ -1014,6 +1252,11 @@ export default function App() {
             streamTelemetry={streamTelemetry}
             onStopLocalSynth={handleStopLocalSynth}
             masterVolume={masterVolume}
+            onOpenCollective={() => setActiveTab('collective')}
+            visualizerMode={visualizerMode}
+            onChangeVisualizerMode={handleChangeVisualizerMode}
+            onOpenAiDjModal={() => setShowAiDjModal(true)}
+            onOpenProductionModal={() => setShowProductionModal(true)}
           />
         ) : activeTab === 'synth' ? (
           <SynthStudioView
@@ -1039,6 +1282,9 @@ export default function App() {
             onPreviewPatch={handlePreviewPatch}
             onUpdatePatch={handleUpdatePatch}
             onTriggerEvolution={handleTriggerEvolution}
+            onRunConsensusCycle={handleRunConsensusCycle}
+            onOpenMidiModal={() => setShowMidiModal(true)}
+            onOpenProductionModal={() => setShowProductionModal(true)}
           />
         ) : activeTab === 'collective' ? (
           <CollectiveView
@@ -1054,11 +1300,13 @@ export default function App() {
             onVoteTrack={(stationId, trackId, vote) =>
               handleVote(stationId, 'track', trackId, vote)
             }
+            swarmArchitecture={collective.swarmArchitecture}
           />
         ) : (
           <SuperintendentView
             collective={collective}
             onTriggerEvolution={handleTriggerEvolution}
+            onRunConsensusCycle={handleRunConsensusCycle}
             isAudioActive={isAudioActive}
             auditioningCycle={auditioningEntry?.cycleNumber ?? null}
             onAuditionEntry={handleAuditionHistoricalPatch}
@@ -1074,6 +1322,49 @@ export default function App() {
         </div>
       </footer>
       </div>
+
+      {collective && (
+        <>
+          <AiDjConsoleModal
+            isOpen={showAiDjModal}
+            onClose={() => setShowAiDjModal(false)}
+            autoDj={
+              collective.autoDj ?? {
+                enabled: true,
+                intervalBars: 8,
+                mode: 'mood_morph',
+                lastTransitionAt: null,
+              }
+            }
+            djQueue={collective.djQueue ?? []}
+            activeStationId={activeStationId}
+            stations={collective.stations}
+            onUpdateAutoDj={handleUpdateAutoDj}
+            onProduceNextTrack={handleProduceNextTrack}
+            onEnqueueDjTrack={handleEnqueueDjTrack}
+            onRemoveQueueItem={handleRemoveQueueItem}
+          />
+
+          <MidiControllerModal
+            isOpen={showMidiModal}
+            onClose={() => setShowMidiModal(false)}
+            stationName={collective.stations[activeStationId].name}
+            patchTitle={collective.stations[activeStationId].currentPatch.title}
+          />
+
+          <ProductionBreakdownModal
+            isOpen={showProductionModal}
+            onClose={() => setShowProductionModal(false)}
+            station={collective.stations[activeStationId]}
+            latestEntry={collective.evolutionLog.find(
+              (e) => e.stationId === activeStationId
+            )}
+            onTriggerProduction={() =>
+              handleRunConsensusCycle(activeStationId, undefined, 0.78)
+            }
+          />
+        </>
+      )}
     </div>
   );
 }

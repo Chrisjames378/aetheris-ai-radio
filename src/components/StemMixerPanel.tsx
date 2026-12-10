@@ -169,33 +169,53 @@ export function StemMixerPanel({
 
       {/* Mastering Stereo Width, Live Arpeggiator & Performance FX */}
       <div className="grid grid-cols-1 gap-4 border-t border-white/8 pt-4 lg:grid-cols-12 lg:items-center">
-        {/* Stereo Width */}
-        <div className="lg:col-span-4 rounded-md border border-white/8 bg-[#0B0D11] p-3.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="inline-flex items-center gap-1.5 font-medium text-[#D1D5DB]">
-              <Volume2 className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-              <span>M/S Stereo Width</span>
-            </span>
-            <span className="font-mono text-[#F1F3F5] tabular-nums">
-              {Math.round(perfFx.stereoWidth * 100)}%
-            </span>
+        {/* Stereo Width & Granular Tape Backing */}
+        <div className="lg:col-span-4 rounded-md border border-white/8 bg-[#0B0D11] p-3.5 space-y-3">
+          <div>
+            <div className="flex items-center justify-between text-xs">
+              <span className="inline-flex items-center gap-1.5 font-medium text-[#D1D5DB]">
+                <Volume2 className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                <span>M/S Stereo Width</span>
+              </span>
+              <span className="font-mono text-[#F1F3F5] tabular-nums">
+                {Math.round(perfFx.stereoWidth * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1.8}
+              step={0.05}
+              value={perfFx.stereoWidth}
+              onChange={(e) =>
+                onChangePerfFx({ stereoWidth: Number(e.target.value) })
+              }
+              aria-label="Master Mid-Side stereo width"
+              className="synth-slider mt-1.5 w-full"
+            />
           </div>
-          <input
-            type="range"
-            min={0}
-            max={1.8}
-            step={0.05}
-            value={perfFx.stereoWidth}
-            onChange={(e) =>
-              onChangePerfFx({ stereoWidth: Number(e.target.value) })
-            }
-            aria-label="Master Mid-Side stereo width"
-            className="synth-slider mt-2 w-full"
-          />
-          <div className="mt-1 flex justify-between font-mono text-[10px] text-[#6E7781]">
-            <span>Mono</span>
-            <span>Balanced</span>
-            <span>Ultra Wide</span>
+
+          <div className="border-t border-white/6 pt-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-[#D1D5DB]">
+                Granular Shimmer & Tape
+              </span>
+              <span className="font-mono text-cyan-300 tabular-nums">
+                {Math.round((perfFx.granularMix ?? 0.58) * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1.1}
+              step={0.05}
+              value={perfFx.granularMix ?? 0.58}
+              onChange={(e) =>
+                onChangePerfFx({ granularMix: Number(e.target.value) })
+              }
+              aria-label="Granular shimmer and BPM-locked tape backing level"
+              className="synth-slider mt-1.5 w-full"
+            />
           </div>
         </div>
 

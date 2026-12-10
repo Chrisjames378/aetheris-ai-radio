@@ -16,6 +16,7 @@ interface LiveStreamEndpointPanelProps {
   onStopLocalSynth: () => void;
   masterVolume: number;
   onSelectStation: (stationId: StationGenre) => void;
+  onStreamStateChange?: (isPlaying: boolean, analyser: AnalyserNode | null) => void;
 }
 
 const STATION_ORDER: StationGenre[] = [
@@ -50,6 +51,7 @@ export function LiveStreamEndpointPanel({
   onStopLocalSynth,
   masterVolume,
   onSelectStation,
+  onStreamStateChange,
 }: LiveStreamEndpointPanelProps) {
   const [format, setFormat] = useState<StreamFormatOption>('mp3');
   const [isStreamPlaying, setIsStreamPlaying] = useState(false);
@@ -58,6 +60,11 @@ export function LiveStreamEndpointPanel({
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const mediaSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const onStreamStateChangeRef = useRef(onStreamStateChange);
+  onStreamStateChangeRef.current = onStreamStateChange;
 
   const origin =
     typeof window !== 'undefined' ? window.location.origin : '';
@@ -84,8 +91,9 @@ export function LiveStreamEndpointPanel({
       }
       setIsStreamPlaying(false);
       setIsBuffering(false);
+      onStreamStateChange?.(false, null);
     }
-  }, [isLocalSynthActive, isStreamPlaying]);
+  }, [isLocalSynthActive, isStreamPlaying, onStreamStateChange]);
 
   // Reload live endpoint if station or codec format changes while playing
   useEffect(() => {
@@ -99,23 +107,51 @@ export function LiveStreamEndpointPanel({
     void el.play().catch((err) => {
       setIsStreamPlaying(false);
       setIsBuffering(false);
+      onStreamStateChange?.(false, null);
       setStreamError(
         err instanceof Error ? err.message : 'Unable to start live stream endpoint.'
       );
     });
-  }, [activeStationId, activeStreamPath, isStreamPlaying, masterVolume]);
+  }, [activeStationId, activeStreamPath, isStreamPlaying, masterVolume, onStreamStateChange]);
 
-  // Cleanup on unmount
+  // Cleanup on unmount only
   useEffect(() => {
     const el = audioRef.current;
     return () => {
+      onStreamStateChangeRef.current?.(false, null);
       if (el) {
         el.pause();
         el.removeAttribute('src');
         el.load();
       }
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+        analyserRef.current = null;
+        mediaSourceRef.current = null;
+      }
     };
   }, []);
+
+  const ensureAnalyserConnected = async (el: HTMLAudioElement) => {
+    if (!audioCtxRef.current) {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.78;
+      const src = ctx.createMediaElementSource(el);
+      src.connect(analyser);
+      analyser.connect(ctx.destination);
+      audioCtxRef.current = ctx;
+      analyserRef.current = analyser;
+      mediaSourceRef.current = src;
+    }
+    if (audioCtxRef.current.state === 'suspended') {
+      await audioCtxRef.current.resume();
+    }
+    return analyserRef.current;
+  };
 
   const handleToggleStream = async () => {
     const el = audioRef.current;
@@ -127,6 +163,7 @@ export function LiveStreamEndpointPanel({
       el.load();
       setIsStreamPlaying(false);
       setIsBuffering(false);
+      onStreamStateChange?.(false, null);
       return;
     }
 
@@ -136,6 +173,12 @@ export function LiveStreamEndpointPanel({
 
     setStreamError(null);
     setIsBuffering(true);
+    try {
+      const analyser = await ensureAnalyserConnected(el);
+      onStreamStateChange?.(true, analyser);
+    } catch {
+      onStreamStateChange?.(true, null);
+    }
     setIsStreamPlaying(true);
   };
 
@@ -170,7 +213,8 @@ export function LiveStreamEndpointPanel({
           if (isStreamPlaying) {
             setIsBuffering(false);
             setIsStreamPlaying(false);
-            setStreamError('Live radio endpoint interrupted. Click Play Live Stream to reconnect.');
+            onStreamStateChange?.(false, null);
+            setStreamError('Live radio endpoint interrupted. Click Listen to Live Endpoint to reconnect.');
           }
         }}
       />

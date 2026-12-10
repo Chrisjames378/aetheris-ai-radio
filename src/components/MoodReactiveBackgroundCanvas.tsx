@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import * as THREE from 'three';
 import { synthEngine } from '../audio/HybridSynthEngine';
 import { RegionalMoodBucket, StationGenre, WorldRegionId } from '../types/radio';
 
@@ -21,7 +22,7 @@ const REGION_IDS: WorldRegionId[] = [
 ];
 
 const STATION_IDLE_TINT: Record<StationGenre, Rgb> = {
-  witchhouse: [109, 92, 198],
+  witchhouse: [148, 108, 224],
   wave: [56, 189, 248],
   future_garage: [45, 212, 191],
   progressive_trance: [245, 158, 11],
@@ -42,9 +43,9 @@ function lerpRgb(current: Rgb, target: Rgb, t: number): Rgb {
 function sentimentToRgb(sentiment: number | null, fallback: Rgb): Rgb {
   if (sentiment === null) return fallback;
   const clamped = Math.max(-1, Math.min(1, sentiment));
-  const negative: Rgb = [239, 68, 68]; // Crimson
-  const neutral: Rgb = [245, 158, 11]; // Amber
-  const positive: Rgb = [16, 185, 129]; // Emerald
+  const negative: Rgb = [239, 68, 68];
+  const neutral: Rgb = [245, 158, 11];
+  const positive: Rgb = [16, 185, 129];
 
   if (clamped < 0) {
     return lerpRgb(neutral, negative, Math.abs(clamped));
@@ -52,45 +53,33 @@ function sentimentToRgb(sentiment: number | null, fallback: Rgb): Rgb {
   return lerpRgb(neutral, positive, clamped);
 }
 
-interface RegionVisualTarget {
-  regionId: WorldRegionId;
-  xNorm: number;
-  yNorm: number;
-  targetColor: Rgb;
-  weight: number;
-}
-
-function computeTargets(
+function computePaletteTargets(
   regionalMood: Record<WorldRegionId, RegionalMoodBucket> | null,
   activeStationId: StationGenre,
   listenerRegion: WorldRegionId
-): { globalColor: Rgb; regions: RegionVisualTarget[] } {
+): { primary: Rgb; secondary: Rgb } {
   const idleBase = STATION_IDLE_TINT[activeStationId] ?? [56, 189, 248];
+  const idleSecondary: Rgb =
+    activeStationId === 'witchhouse'
+      ? [245, 158, 11]
+      : activeStationId === 'wave'
+        ? [167, 139, 250]
+        : activeStationId === 'future_garage'
+          ? [251, 191, 36]
+          : [56, 189, 248];
 
   if (!regionalMood) {
-    return {
-      globalColor: idleBase,
-      regions: REGION_IDS.map((regionId, idx) => ({
-        regionId,
-        xNorm: 0.16 + idx * 0.14,
-        yNorm: 0.35 + (idx % 2) * 0.25,
-        targetColor: idleBase,
-        weight: 0.2,
-      })),
-    };
+    return { primary: idleBase, secondary: idleSecondary };
   }
 
   let totalWeight = 0;
   let weightedR = 0;
   let weightedG = 0;
   let weightedB = 0;
+  let listenerColor = idleSecondary;
 
-  const regions: RegionVisualTarget[] = REGION_IDS.map((regionId) => {
+  for (const regionId of REGION_IDS) {
     const bucket = regionalMood[regionId];
-    const [lon, lat] = bucket?.coordinates ?? [0, 20];
-    const xNorm = Math.min(0.92, Math.max(0.08, (lon + 180) / 360));
-    const yNorm = Math.min(0.84, Math.max(0.16, (90 - lat) / 180));
-
     const allUp = bucket?.upvotes ?? 0;
     const allDown = bucket?.downvotes ?? 0;
     const stTallies = bucket?.byStation?.[activeStationId] ?? { up: 0, down: 0 };
@@ -107,6 +96,10 @@ function computeTargets(
         : allSentiment ?? stSentiment;
 
     const targetColor = sentimentToRgb(blendedSentiment, idleBase);
+    if (regionId === listenerRegion && (allTotal > 0 || stTotal > 0)) {
+      listenerColor = targetColor;
+    }
+
     const regionMultiplier = regionId === listenerRegion ? 1.5 : 1.0;
     const voteWeight =
       (allTotal * 1.4 + stTotal * 0.8 + (bucket?.activeListeners ?? 0) * 0.5 + 0.15) *
@@ -118,27 +111,87 @@ function computeTargets(
       weightedG += targetColor[1] * voteWeight;
       weightedB += targetColor[2] * voteWeight;
     }
+  }
 
-    return {
-      regionId,
-      xNorm,
-      yNorm,
-      targetColor,
-      weight: Math.min(1, 0.2 + (allTotal + bucket.activeListeners) * 0.08),
-    };
-  });
-
-  const globalColor: Rgb =
+  const primary: Rgb =
     totalWeight > 0
-      ? [
-          weightedR / totalWeight,
-          weightedG / totalWeight,
-          weightedB / totalWeight,
-        ]
+      ? [weightedR / totalWeight, weightedG / totalWeight, weightedB / totalWeight]
       : idleBase;
 
-  return { globalColor, regions };
+  return { primary, secondary: listenerColor };
 }
+
+function detectSoftwareWebGL(): boolean {
+  try {
+    const probe = document.createElement('canvas');
+    const gl =
+      (probe.getContext('webgl2') as WebGL2RenderingContext | null) ||
+      (probe.getContext('webgl') as WebGLRenderingContext | null);
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer = ext
+      ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) ?? '')
+      : '';
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(renderer);
+  } catch {
+    return true;
+  }
+}
+
+const VERTEX_SHADER = `
+  uniform sampler2D uFftTex;
+  uniform float uTime;
+  uniform float uBass;
+  uniform float uMid;
+  varying vec2 vUv;
+  varying float vEnergy;
+
+  void main() {
+    vUv = uv;
+    vec3 pos = position;
+
+    float freqCoord = clamp(abs(uv.x - 0.5) * 2.0, 0.02, 0.98);
+    float fftVal = texture2D(uFftTex, vec2(freqCoord, 0.5)).r;
+
+    float harmonic1 = sin(pos.x * 0.48 + uTime * 0.65 + pos.y * 0.35);
+    float harmonic2 = cos(pos.x * 0.92 - uTime * 0.45 + pos.y * 0.6);
+    float specWave = fftVal * (1.85 + uBass * 1.4) * smoothstep(0.05, 0.75, uv.y);
+
+    pos.z += (harmonic1 * 0.32 + harmonic2 * 0.22) * (0.45 + uMid * 1.1) + specWave;
+
+    vEnergy = clamp(fftVal * 0.75 + uBass * 0.35, 0.0, 1.0);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+  }
+`;
+
+const FRAGMENT_SHADER = `
+  uniform vec3 uPrimaryColor;
+  uniform vec3 uSecondaryColor;
+  uniform float uTime;
+  uniform float uBass;
+  uniform float uHigh;
+  varying vec2 vUv;
+  varying float vEnergy;
+
+  void main() {
+    float gridX = abs(fract(vUv.x * 36.0 - 0.5) - 0.5) / max(0.001, fwidth(vUv.x * 36.0));
+    float gridY = abs(fract(vUv.y * 22.0 - 0.5) - 0.5) / max(0.001, fwidth(vUv.y * 22.0));
+    float wire = 1.0 - min(min(gridX, gridY), 1.0);
+
+    vec3 obsidian = vec3(0.039, 0.047, 0.059);
+    vec3 moodTint = mix(uPrimaryColor, uSecondaryColor, smoothstep(0.15, 0.85, vUv.x + sin(uTime * 0.2) * 0.15));
+
+    float horizonMask = smoothstep(0.0, 0.55, vUv.y) * smoothstep(1.0, 0.25, vUv.y);
+    float specGlow = smoothstep(0.06, 0.9, vEnergy) * (0.14 + uBass * 0.22);
+    float lineStrength = wire * (0.08 + vEnergy * 0.2 + uHigh * 0.12) * horizonMask;
+
+    vec3 color = obsidian + moodTint * (specGlow * horizonMask * 0.55 + lineStrength);
+    float alpha = clamp(0.16 + specGlow * 0.45 + lineStrength * 0.85, 0.0, 0.68) * horizonMask;
+
+    gl_FragColor = vec4(color, alpha);
+  }
+`;
 
 export function MoodReactiveBackgroundCanvas({
   regionalMood,
@@ -146,20 +199,18 @@ export function MoodReactiveBackgroundCanvas({
   listenerRegion,
   isAudioActive,
 }: MoodReactiveBackgroundCanvasProps) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const targetsRef = useRef(
-    computeTargets(regionalMood, activeStationId, listenerRegion)
+    computePaletteTargets(regionalMood, activeStationId, listenerRegion)
   );
   const isAudioActiveRef = useRef(isAudioActive);
-  const staticRedrawRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    targetsRef.current = computeTargets(
+    targetsRef.current = computePaletteTargets(
       regionalMood,
       activeStationId,
       listenerRegion
     );
-    staticRedrawRef.current?.();
   }, [regionalMood, activeStationId, listenerRegion]);
 
   useEffect(() => {
@@ -167,196 +218,271 @@ export function MoodReactiveBackgroundCanvas({
   }, [isAudioActive]);
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const host = containerRef.current;
+    if (!host) return;
 
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const isSoftwareGl = detectSoftwareWebGL();
 
-    let currentGlobal: Rgb = [...targetsRef.current.globalColor];
-    const currentRegionColors: Record<WorldRegionId, Rgb> = {
-      north_america: [...targetsRef.current.regions[0].targetColor],
-      latin_america: [...targetsRef.current.regions[1].targetColor],
-      europe: [...targetsRef.current.regions[2].targetColor],
-      middle_east_africa: [...targetsRef.current.regions[3].targetColor],
-      asia_pacific: [...targetsRef.current.regions[4].targetColor],
-      oceania: [...targetsRef.current.regions[5].targetColor],
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        alpha: true,
+        powerPreference: 'low-power',
+      });
+    } catch {
+      return;
+    }
+
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
+    renderer.domElement.className = 'block h-full w-full';
+    renderer.domElement.setAttribute('aria-hidden', 'true');
+    host.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(
+      48,
+      Math.max(1, window.innerWidth) / Math.max(1, window.innerHeight),
+      0.1,
+      60
+    );
+    camera.position.set(0, 3.6, 8.2);
+    camera.lookAt(0, -0.4, -3.2);
+
+    const texWidth = 64;
+    const texData = new Uint8Array(texWidth * 4);
+    const fftTexture = new THREE.DataTexture(
+      texData,
+      texWidth,
+      1,
+      THREE.RGBAFormat,
+      THREE.UnsignedByteType
+    );
+    fftTexture.magFilter = THREE.LinearFilter;
+    fftTexture.minFilter = THREE.LinearFilter;
+    fftTexture.needsUpdate = true;
+
+    const initPalette = targetsRef.current;
+    const uniforms = {
+      uFftTex: { value: fftTexture },
+      uTime: { value: 0 },
+      uBass: { value: 0.08 },
+      uMid: { value: 0.06 },
+      uHigh: { value: 0.05 },
+      uPrimaryColor: {
+        value: new THREE.Color(
+          initPalette.primary[0] / 255,
+          initPalette.primary[1] / 255,
+          initPalette.primary[2] / 255
+        ),
+      },
+      uSecondaryColor: {
+        value: new THREE.Color(
+          initPalette.secondary[0] / 255,
+          initPalette.secondary[1] / 255,
+          initPalette.secondary[2] / 255
+        ),
+      },
     };
 
-    let freqData: Uint8Array<ArrayBuffer> | null = null;
+    const geometry = new THREE.PlaneGeometry(24, 15, 72, 32);
+    const material = new THREE.ShaderMaterial({
+      uniforms,
+      vertexShader: VERTEX_SHADER,
+      fragmentShader: FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: false,
+    });
+
+    const horizonMesh = new THREE.Mesh(geometry, material);
+    horizonMesh.rotation.x = -Math.PI * 0.43;
+    horizonMesh.position.set(0, -1.65, -2.8);
+    scene.add(horizonMesh);
+
+    const disposables: Array<{ dispose: () => void }> = [
+      geometry,
+      material,
+      fftTexture,
+    ];
+
+    const onResize = () => {
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    };
+    window.addEventListener('resize', onResize);
+
+    let freqData = new Uint8Array(1024);
+    const smoothBins = new Float32Array(texWidth);
+    const targetPrim = new THREE.Color();
+    const targetSec = new THREE.Color();
     let smoothBass = 0.08;
     let smoothMid = 0.06;
     let smoothHigh = 0.05;
-    let phase = 0;
+    let disposed = false;
+    let contextLost = false;
     let rafId = 0;
-    let width = 0;
-    let height = 0;
+    let swTimerId = 0;
+    let lastTime = performance.now();
 
-    const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      width = window.innerWidth;
-      height = window.innerHeight;
-      canvas.width = Math.max(1, Math.floor(width * dpr));
-      canvas.height = Math.max(1, Math.floor(height * dpr));
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+    };
+    const onContextRestored = () => {
+      contextLost = false;
+      fftTexture.needsUpdate = true;
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
+
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    const afterDraw = (next: () => void) => {
+      if (disposed) return;
+      if (typeof gl.fenceSync === 'function') {
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        const poll = () => {
+          if (disposed || !sync) return;
+          const status = gl.clientWaitSync(sync, 0, 0);
+          if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) {
+            gl.deleteSync(sync);
+            swTimerId = window.setTimeout(next, 90);
+          } else {
+            swTimerId = window.setTimeout(poll, 20);
+          }
+        };
+        swTimerId = window.setTimeout(poll, 20);
+      } else {
+        swTimerId = window.setTimeout(next, 90);
+      }
     };
 
-    resize();
-    window.addEventListener('resize', resize);
+    const tick = () => {
+      if (disposed) return;
+      if (contextLost) {
+        if (!prefersReducedMotion) {
+          rafId = window.requestAnimationFrame(tick);
+        }
+        return;
+      }
 
-    const drawFrame = (staticPass: boolean) => {
-      const { globalColor, regions } = targetsRef.current;
-      const colorSmoothing = staticPass ? 1 : 0.035;
+      const now = performance.now();
+      const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
 
-      currentGlobal = lerpRgb(currentGlobal, globalColor, colorSmoothing);
-      regions.forEach((r) => {
-        currentRegionColors[r.regionId] = lerpRgb(
-          currentRegionColors[r.regionId],
-          r.targetColor,
-          colorSmoothing
-        );
-      });
+      const palette = targetsRef.current;
+      targetPrim.setRGB(
+        palette.primary[0] / 255,
+        palette.primary[1] / 255,
+        palette.primary[2] / 255
+      );
+      targetSec.setRGB(
+        palette.secondary[0] / 255,
+        palette.secondary[1] / 255,
+        palette.secondary[2] / 255
+      );
+      uniforms.uPrimaryColor.value.lerp(targetPrim, prefersReducedMotion ? 1 : 0.04);
+      uniforms.uSecondaryColor.value.lerp(targetSec, prefersReducedMotion ? 1 : 0.04);
 
-      // Read live audio FFT energy bands when audio is active
+      const analyser = isAudioActiveRef.current ? synthEngine.getAnalyser() : null;
       let targetBass = 0.07;
       let targetMid = 0.05;
       let targetHigh = 0.04;
 
-      const analyser = isAudioActiveRef.current ? synthEngine.getAnalyser() : null;
       if (analyser) {
-        if (!freqData || freqData.length !== analyser.frequencyBinCount) {
-          const buf = new ArrayBuffer(analyser.frequencyBinCount);
-          freqData = new Uint8Array(buf);
+        if (freqData.length !== analyser.frequencyBinCount) {
+          freqData = new Uint8Array(analyser.frequencyBinCount);
         }
         analyser.getByteFrequencyData(freqData);
+        let bSum = 0;
+        for (let i = 1; i <= 14 && i < freqData.length; i++) bSum += freqData[i];
+        let mSum = 0;
+        for (let i = 15; i <= 75 && i < freqData.length; i++) mSum += freqData[i];
+        let hSum = 0;
+        for (let i = 76; i <= 210 && i < freqData.length; i++) hSum += freqData[i];
+        targetBass = Math.max(0.07, bSum / (14 * 255));
+        targetMid = Math.max(0.05, mSum / (61 * 255));
+        targetHigh = Math.max(0.04, hSum / (135 * 255));
 
-        let bassSum = 0;
-        for (let i = 1; i <= 14 && i < freqData.length; i++) {
-          bassSum += freqData[i];
+        for (let i = 0; i < texWidth; i++) {
+          const bin = Math.min(
+            freqData.length - 1,
+            Math.max(1, Math.floor(Math.pow(i / (texWidth - 1), 1.4) * Math.min(360, freqData.length - 1)))
+          );
+          smoothBins[i] = THREE.MathUtils.damp(smoothBins[i], freqData[bin] / 255, 10, dt);
         }
-        let midSum = 0;
-        for (let i = 15; i <= 75 && i < freqData.length; i++) {
-          midSum += freqData[i];
+      } else {
+        const t = now * 0.0009;
+        for (let i = 0; i < texWidth; i++) {
+          const n = i / (texWidth - 1);
+          const idleWave = 0.1 + 0.12 * Math.sin(n * 8.0 - t) * Math.exp(-n * 1.4);
+          smoothBins[i] = THREE.MathUtils.damp(smoothBins[i], idleWave, 5, dt);
         }
-        let highSum = 0;
-        for (let i = 76; i <= 210 && i < freqData.length; i++) {
-          highSum += freqData[i];
-        }
-
-        targetBass = Math.max(0.07, bassSum / (14 * 255));
-        targetMid = Math.max(0.05, midSum / (61 * 255));
-        targetHigh = Math.max(0.04, highSum / (135 * 255));
       }
 
-      smoothBass = lerp(smoothBass, targetBass, 0.16);
-      smoothMid = lerp(smoothMid, targetMid, 0.16);
-      smoothHigh = lerp(smoothHigh, targetHigh, 0.18);
-
-      if (!staticPass) {
-        phase += 0.008 + smoothMid * 0.025;
+      for (let i = 0; i < texWidth; i++) {
+        const b = Math.max(0, Math.min(255, Math.round(smoothBins[i] * 255)));
+        const idx = i * 4;
+        texData[idx] = b;
+        texData[idx + 1] = b;
+        texData[idx + 2] = b;
+        texData[idx + 3] = 255;
       }
+      fftTexture.needsUpdate = true;
 
-      // Base obsidian canvas
-      ctx.fillStyle = '#0A0C0F';
-      ctx.fillRect(0, 0, width, height);
+      smoothBass = lerp(smoothBass, targetBass, 0.14);
+      smoothMid = lerp(smoothMid, targetMid, 0.14);
+      smoothHigh = lerp(smoothHigh, targetHigh, 0.14);
 
-      // 1. Primary Global Regional Mood atmospheric wash
-      const [gr, gg, gb] = currentGlobal.map((v) => Math.round(v));
-      const mainRadius = Math.max(width, height) * (0.62 + smoothBass * 0.24);
-      const mainGrad = ctx.createRadialGradient(
-        width * 0.5,
-        height * 0.28,
-        0,
-        width * 0.5,
-        height * 0.28,
-        mainRadius
-      );
-      const mainAlpha = Math.min(0.2, 0.08 + smoothBass * 0.11);
-      mainGrad.addColorStop(0, `rgba(${gr}, ${gg}, ${gb}, ${mainAlpha.toFixed(3)})`);
-      mainGrad.addColorStop(0.55, `rgba(${gr}, ${gg}, ${gb}, ${(mainAlpha * 0.35).toFixed(3)})`);
-      mainGrad.addColorStop(1, 'rgba(10, 12, 15, 0)');
-      ctx.fillStyle = mainGrad;
-      ctx.fillRect(0, 0, width, height);
+      uniforms.uTime.value = prefersReducedMotion ? 0 : now * 0.001;
+      uniforms.uBass.value = smoothBass;
+      uniforms.uMid.value = smoothMid;
+      uniforms.uHigh.value = smoothHigh;
 
-      // 2. Six drifting regional mood aura fields positioned from world hub coordinates
-      regions.forEach((r, idx) => {
-        const [rr, rg, rb] = currentRegionColors[r.regionId].map((v) =>
-          Math.round(v)
-        );
-        const driftX = Math.sin(phase * 0.55 + idx * 1.15) * 32;
-        const driftY = Math.cos(phase * 0.45 + idx * 0.9) * 24;
-        const cx = r.xNorm * width + driftX;
-        const cy = r.yNorm * height + driftY;
-        const rad =
-          Math.min(width, height) * (0.28 + r.weight * 0.14 + smoothBass * 0.15);
+      renderer.render(scene, camera);
 
-        const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
-        const alpha = Math.min(0.14, 0.035 + r.weight * 0.04 + smoothHigh * 0.06);
-        grad.addColorStop(0, `rgba(${rr}, ${rg}, ${rb}, ${alpha.toFixed(3)})`);
-        grad.addColorStop(1, 'rgba(10, 12, 15, 0)');
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, width, height);
-      });
-
-      // 3. Subtle audio-reactive harmonic contour ribbons across lower canvas
-      const ribbonCount = 3;
-      for (let line = 0; line < ribbonCount; line++) {
-        const region = regions[(line * 2) % regions.length];
-        const [lr, lg, lb] = currentRegionColors[region.regionId].map((v) =>
-          Math.round(v)
-        );
-        const baseY = height * (0.48 + line * 0.17);
-        const amp = (18 + line * 8) * (0.45 + smoothMid * 2.1 + smoothBass * 0.9);
-        const lineAlpha = Math.min(0.22, 0.05 + smoothMid * 0.16);
-
-        ctx.beginPath();
-        const stepPx = 28;
-        for (let x = 0; x <= width + stepPx; x += stepPx) {
-          const normX = x / Math.max(1, width);
-          const wave1 = Math.sin(normX * Math.PI * (2.2 + line * 0.7) + phase * (1 + line * 0.25));
-          const wave2 = Math.cos(normX * Math.PI * 4.5 - phase * 0.8 + line);
-          const y = baseY + wave1 * amp + wave2 * (amp * 0.35);
-          if (x === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.strokeStyle = `rgba(${lr}, ${lg}, ${lb}, ${lineAlpha.toFixed(3)})`;
-        ctx.lineWidth = 1.25;
-        ctx.stroke();
+      if (prefersReducedMotion) return;
+      if (isSoftwareGl) {
+        afterDraw(tick);
+      } else {
+        rafId = window.requestAnimationFrame(tick);
       }
     };
 
-    if (prefersReducedMotion) {
-      const redrawStatic = () => drawFrame(true);
-      staticRedrawRef.current = redrawStatic;
-      redrawStatic();
-      window.addEventListener('resize', redrawStatic);
-      return () => {
-        staticRedrawRef.current = null;
-        window.removeEventListener('resize', resize);
-        window.removeEventListener('resize', redrawStatic);
-      };
+    if (prefersReducedMotion || isSoftwareGl) {
+      tick();
+    } else {
+      rafId = window.requestAnimationFrame(tick);
     }
 
-    const loop = () => {
-      drawFrame(false);
-      rafId = window.requestAnimationFrame(loop);
-    };
-    rafId = window.requestAnimationFrame(loop);
-
     return () => {
-      window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', resize);
+      disposed = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (swTimerId) window.clearTimeout(swTimerId);
+      window.removeEventListener('resize', onResize);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
+      disposables.forEach((d) => d.dispose());
+      renderer.dispose();
+      if (renderer.domElement.parentNode === host) {
+        host.removeChild(renderer.domElement);
+      }
     };
   }, []);
 
   return (
-    <canvas
-      ref={canvasRef}
+    <div
+      ref={containerRef}
       aria-hidden="true"
-      className="pointer-events-none fixed inset-0 z-0 h-full w-full"
+      className="pointer-events-none fixed inset-0 z-0 h-full w-full bg-[#0A0C0F]"
     />
   );
 }

@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { RefreshCw, Volume2 } from 'lucide-react';
+import {
+  Download,
+  FolderUp,
+  Keyboard,
+  Layers,
+  RefreshCw,
+  Save,
+  Sparkles,
+  Volume2,
+} from 'lucide-react';
 import {
   EvolutionLogEntry,
   FilterType,
@@ -10,7 +19,17 @@ import {
   StemMixerState,
   SynthPatch,
 } from '../types/radio';
+import {
+  PRESETS_UPDATED_EVENT,
+  SavedSynthPreset,
+  exportSynthPatchJson,
+  readStoredPresets,
+  savePresetLocally,
+} from '../utils/synthPresets';
 import { AutomationLanesEditor } from './AutomationLanesEditor';
+import { EvolutionDirectiveModal } from './EvolutionDirectiveModal';
+import { LfoMatrixPanel } from './LfoMatrixPanel';
+import { ProceduralCoverArt } from './ProceduralCoverArt';
 import { SoundMorpherPanel } from './SoundMorpherPanel';
 import { SpatialStagePanel } from './SpatialStagePanel';
 import { SpatialVectorOverridePanel } from './SpatialVectorOverridePanel';
@@ -40,6 +59,13 @@ interface SynthStudioViewProps {
   onPreviewPatch: (stationId: StationGenre, patch: SynthPatch) => void;
   onUpdatePatch: (stationId: StationGenre, partial: Partial<SynthPatch>) => void;
   onTriggerEvolution: (stationId: StationGenre, prompt?: string) => Promise<void>;
+  onRunConsensusCycle?: (
+    stationId: StationGenre,
+    directive?: string,
+    consensusThreshold?: number
+  ) => Promise<void>;
+  onOpenMidiModal: () => void;
+  onOpenProductionModal: () => void;
 }
 
 const WAVEFORMS: OscWaveform[] = ['sawtooth', 'square', 'triangle', 'sine'];
@@ -74,16 +100,40 @@ export function SynthStudioView({
   onPreviewPatch,
   onUpdatePatch,
   onTriggerEvolution,
+  onRunConsensusCycle,
+  onOpenMidiModal,
+  onOpenProductionModal,
 }: SynthStudioViewProps) {
   const [directive, setDirective] = useState('');
   const [isEvolving, setIsEvolving] = useState(false);
+  const [showEvolutionModal, setShowEvolutionModal] = useState(false);
   const [previewPatch, setPreviewPatch] = useState<SynthPatch | null>(null);
+  const [quickPresetName, setQuickPresetName] = useState(station.currentPatch.title);
+  const [quickPresetMsg, setQuickPresetMsg] = useState<string | null>(null);
+  const [savedPresets, setSavedPresets] = useState<SavedSynthPreset[]>(() =>
+    readStoredPresets()
+  );
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('');
 
   const patch = previewPatch ?? station.currentPatch;
 
   useEffect(() => {
     setPreviewPatch(null);
-  }, [activeStationId, station.currentPatch.id]);
+    setQuickPresetName(station.currentPatch.title);
+  }, [activeStationId, station.currentPatch.id, station.currentPatch.title]);
+
+  useEffect(() => {
+    const syncPresets = () => {
+      const next = readStoredPresets();
+      setSavedPresets(next);
+      if (next.length > 0 && !next.some((p) => p.id === selectedPresetId)) {
+        setSelectedPresetId(next[0].id);
+      }
+    };
+    syncPresets();
+    window.addEventListener(PRESETS_UPDATED_EVENT, syncPresets);
+    return () => window.removeEventListener(PRESETS_UPDATED_EVENT, syncPresets);
+  }, [selectedPresetId]);
 
   const handlePreviewMorph = useCallback(
     (nextMorphed: SynthPatch | null) => {
@@ -142,6 +192,41 @@ export function SynthStudioView({
     }
   };
 
+  const handleQuickSaveLocal = () => {
+    try {
+      const { presets, saved } = savePresetLocally(
+        quickPresetName.trim() || patch.title,
+        activeStationId,
+        patch
+      );
+      setSavedPresets(presets);
+      setSelectedPresetId(saved.id);
+      setQuickPresetMsg(`Saved "${saved.name}" to local preset bank.`);
+    } catch {
+      setQuickPresetMsg('Unable to save preset to local storage.');
+    }
+  };
+
+  const handleQuickExportJson = () => {
+    const exportedName = exportSynthPatchJson(
+      quickPresetName.trim() || patch.title,
+      activeStationId,
+      patch
+    );
+    setQuickPresetMsg(`Exported "${exportedName}.synthpatch.json".`);
+  };
+
+  const handleQuickLoadLocal = () => {
+    const target = savedPresets.find((p) => p.id === selectedPresetId);
+    if (!target) return;
+    setPreviewPatch(null);
+    onUpdatePatch(activeStationId, {
+      ...target.patch,
+      id: `${activeStationId}-preset-${Date.now()}`,
+    });
+    setQuickPresetMsg(`Loaded "${target.name}" into active synth engine.`);
+  };
+
   const toggleDrumStep = (track: 'kick' | 'snare' | 'hat', idx: number) => {
     const next = [...patch.steps[track]];
     next[idx] = next[idx] > 0.1 ? 0 : 0.9;
@@ -169,18 +254,28 @@ export function SynthStudioView({
     <div className="space-y-6">
       {/* Studio Header & Station Selector */}
       <div className="flex flex-col justify-between gap-4 rounded-lg border border-white/8 bg-[#111419]/88 backdrop-blur-[2px] p-6 lg:flex-row lg:items-center">
-        <div>
-          <div className="flex items-center gap-2 text-xs text-[#8B949E]">
-            <span className="font-medium text-amber-400">{station.name}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono">{station.frequency}</span>
-            <span aria-hidden="true">·</span>
-            <span>Authors: {patch.authorModels.join(', ')}</span>
+        <div className="flex items-center gap-4">
+          <div className="h-16 w-16 shrink-0 overflow-hidden rounded-md border border-white/10 bg-[#181C24]">
+            <ProceduralCoverArt
+              stationId={activeStationId}
+              patch={patch}
+              cycleCount={station.cycleCount}
+              size="sm"
+            />
           </div>
-          <h1 className="mt-1 font-display text-2xl font-semibold text-[#F1F3F5]">
-            {patch.title}
-          </h1>
-          <p className="mt-1 text-sm text-[#9CA3AF]">{patch.evolutionNote}</p>
+          <div>
+            <div className="flex items-center gap-2 text-xs text-[#8B949E]">
+              <span className="font-medium text-amber-400">{station.name}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono">{station.frequency}</span>
+              <span aria-hidden="true">·</span>
+              <span>Authors: {patch.authorModels.join(', ')}</span>
+            </div>
+            <h1 className="mt-1 font-display text-2xl font-semibold text-[#F1F3F5]">
+              {patch.title}
+            </h1>
+            <p className="mt-1 text-sm text-[#9CA3AF]">{patch.evolutionNote}</p>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -201,6 +296,24 @@ export function SynthStudioView({
             ))}
           </div>
 
+          <button
+            type="button"
+            onClick={onOpenMidiModal}
+            className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/12 px-3 py-2 text-xs font-medium text-sky-300 hover:bg-sky-500/20 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Web MIDI Rack</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenProductionModal}
+            className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-[#171B22] px-3 py-2 text-xs font-medium text-[#F1F3F5] hover:bg-[#1E242E] transition-colors whitespace-nowrap shrink-0"
+          >
+            <Layers className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+            <span>Track Pipeline</span>
+          </button>
+
           {!isAudioActive && (
             <button
               type="button"
@@ -214,10 +327,93 @@ export function SynthStudioView({
         </div>
       </div>
 
+      {/* Quick Custom Patch Preset Saver & Local Exporter */}
+      <section
+        aria-label="Quick custom patch preset saver"
+        className="rounded-lg border border-white/8 bg-[#111419]/88 backdrop-blur-[2px] p-4 sm:p-5"
+      >
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="quick-preset-name"
+                className="text-xs font-medium text-[#D1D5DB]"
+              >
+                Quick Patch Preset Saver & Local JSON Exporter
+              </label>
+              <span className="font-mono text-[11px] text-[#8B949E] tabular-nums">
+                {savedPresets.length} local presets
+              </span>
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <input
+                id="quick-preset-name"
+                type="text"
+                value={quickPresetName}
+                onChange={(e) => setQuickPresetName(e.target.value)}
+                maxLength={80}
+                placeholder="Preset name..."
+                className="min-w-[180px] flex-1 rounded-md border border-white/12 bg-[#0B0D11] px-3 py-2 text-xs text-[#F1F3F5] placeholder-[#6E7781] focus:border-amber-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleQuickSaveLocal}
+                className="inline-flex items-center gap-1.5 rounded-md bg-amber-500 px-3.5 py-2 text-xs font-semibold text-[#0A0C0F] hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Save Local</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleQuickExportJson}
+                className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-[#171B22] px-3.5 py-2 text-xs font-medium text-[#F1F3F5] hover:bg-[#1E242E] transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Export .json</span>
+              </button>
+            </div>
+          </div>
+
+          {savedPresets.length > 0 && (
+            <div className="flex items-center gap-2 lg:min-w-[300px]">
+              <select
+                aria-label="Select saved local preset to load"
+                value={selectedPresetId || savedPresets[0]?.id || ''}
+                onChange={(e) => setSelectedPresetId(e.target.value)}
+                className="min-w-0 flex-1 rounded-md border border-white/12 bg-[#0B0D11] px-3 py-2 text-xs text-[#F1F3F5] focus:border-amber-500 focus:outline-none"
+              >
+                {savedPresets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.patch.bpm} BPM)
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleQuickLoadLocal}
+                className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-[#171B22] px-3 py-2 text-xs font-medium text-[#F1F3F5] hover:bg-[#1E242E] transition-colors whitespace-nowrap shrink-0"
+              >
+                <FolderUp className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Load</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {quickPresetMsg && (
+          <div
+            role="status"
+            className="mt-2.5 text-xs font-mono text-emerald-400"
+          >
+            {quickPresetMsg}
+          </div>
+        )}
+      </section>
+
       {/* Steer Collective Synth Directive */}
       <form
         onSubmit={handleDirectiveSubmit}
-        className="flex flex-col gap-3 rounded-lg border border-white/8 bg-[#111419]/88 backdrop-blur-[2px] p-5 sm:flex-row sm:items-center"
+        className="flex flex-col gap-3 rounded-lg border border-white/8 bg-[#111419]/88 backdrop-blur-[2px] p-5 sm:flex-row sm:items-end"
       >
         <div className="min-w-0 flex-1">
           <label
@@ -235,23 +431,35 @@ export function SynthStudioView({
             className="mt-1.5 w-full rounded-md border border-white/12 bg-[#0B0D11] px-3 py-2 text-sm text-[#F1F3F5] placeholder-[#6E7781] focus:border-amber-500 focus:outline-none"
           />
         </div>
-        <button
-          type="submit"
-          disabled={isEvolving || station.isSynthesizing}
-          className="inline-flex items-center justify-center gap-2 self-end rounded-md bg-amber-500 px-4 py-2.5 text-xs font-semibold text-[#0A0C0F] hover:bg-amber-400 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 ${
-              isEvolving || station.isSynthesizing ? 'animate-spin' : ''
-            }`}
-            aria-hidden="true"
-          />
-          <span>
-            {station.isSynthesizing
-              ? 'Synthesizing...'
-              : 'Evolve Patch with Collective'}
-          </span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowEvolutionModal(true)}
+            disabled={isEvolving || station.isSynthesizing}
+            className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/45 bg-amber-500/12 px-3.5 py-2.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Quick Moods</span>
+          </button>
+
+          <button
+            type="submit"
+            disabled={isEvolving || station.isSynthesizing}
+            className="inline-flex items-center justify-center gap-2 rounded-md bg-amber-500 px-4 py-2.5 text-xs font-semibold text-[#0A0C0F] hover:bg-amber-400 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${
+                isEvolving || station.isSynthesizing ? 'animate-spin' : ''
+              }`}
+              aria-hidden="true"
+            />
+            <span>
+              {station.isSynthesizing
+                ? 'Synthesizing...'
+                : 'Evolve Patch with Collective'}
+            </span>
+          </button>
+        </div>
       </form>
 
       {/* Real-Time Sound Morphing Engine */}
@@ -517,6 +725,14 @@ export function SynthStudioView({
         </div>
       </div>
 
+      {/* Dedicated Wavetable & 4-Destination LFO Routing Matrix */}
+      <LfoMatrixPanel
+        stationId={activeStationId}
+        patch={patch}
+        isAudioActive={isAudioActive}
+        onUpdatePatch={onUpdatePatch}
+      />
+
       {/* 16-Step Pattern Matrix */}
       <div className="rounded-lg border border-white/8 bg-[#111419]/88 backdrop-blur-[2px] p-5">
         <div className="flex items-center justify-between border-b border-white/8 pb-3">
@@ -618,6 +834,29 @@ export function SynthStudioView({
         stationGenreLabel={station.genreLabel}
         currentPatch={patch}
         onApplyPatch={(loadedPatch) => onUpdatePatch(activeStationId, loadedPatch)}
+      />
+
+      <EvolutionDirectiveModal
+        isOpen={showEvolutionModal}
+        onClose={() => setShowEvolutionModal(false)}
+        stationId={activeStationId}
+        onSelectStation={onSelectStation}
+        stationNames={{
+          witchhouse: stations.witchhouse.name,
+          wave: stations.wave.name,
+          future_garage: stations.future_garage.name,
+          progressive_trance: stations.progressive_trance.name,
+        }}
+        initialDirective={directive}
+        isSynthesizing={station.isSynthesizing}
+        onSubmitEvolution={async (stId, directiveText, quorumThreshold) => {
+          if (onRunConsensusCycle) {
+            await onRunConsensusCycle(stId, directiveText, quorumThreshold);
+          } else {
+            await onTriggerEvolution(stId, directiveText);
+          }
+          setDirective('');
+        }}
       />
     </div>
   );

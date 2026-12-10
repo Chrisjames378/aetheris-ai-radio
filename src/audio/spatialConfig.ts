@@ -124,11 +124,31 @@ export function sanitizeStemSpatial(
   };
 }
 
+const SPATIAL_PROFILES: SpatialSoundscapeConfig[] = [
+  DEFAULT_SPATIAL_BY_GENRE.witchhouse,
+  DEFAULT_SPATIAL_BY_GENRE.wave,
+  DEFAULT_SPATIAL_BY_GENRE.future_garage,
+  DEFAULT_SPATIAL_BY_GENRE.progressive_trance,
+];
+
+export function getDefaultSpatialForGenre(
+  genre: StationGenre = 'witchhouse'
+): SpatialSoundscapeConfig {
+  if (DEFAULT_SPATIAL_BY_GENRE[genre]) {
+    return DEFAULT_SPATIAL_BY_GENRE[genre];
+  }
+  let hash = 0;
+  for (let i = 0; i < genre.length; i++) {
+    hash = (hash * 31 + genre.charCodeAt(i)) >>> 0;
+  }
+  return SPATIAL_PROFILES[hash % SPATIAL_PROFILES.length];
+}
+
 export function resolvePatchSpatial(
   patch: SynthPatch | null | undefined,
   genre: StationGenre = 'witchhouse'
 ): SpatialSoundscapeConfig {
-  const defaults = DEFAULT_SPATIAL_BY_GENRE[genre] ?? DEFAULT_SPATIAL_BY_GENRE.witchhouse;
+  const defaults = getDefaultSpatialForGenre(genre);
   const raw = patch?.spatial;
   return {
     drums: sanitizeStemSpatial(raw?.drums, defaults.drums),
@@ -193,7 +213,7 @@ export function morphSpatialConfig(
   t: number,
   fallbackGenre: StationGenre = 'witchhouse'
 ): SpatialSoundscapeConfig {
-  const defaults = DEFAULT_SPATIAL_BY_GENRE[fallbackGenre];
+  const defaults = getDefaultSpatialForGenre(fallbackGenre);
   const dominantB = t >= 0.5;
   const out = {} as SpatialSoundscapeConfig;
 

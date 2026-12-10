@@ -14,6 +14,7 @@ import {
   createInitialStations,
 } from './server/collectiveRegistry.ts';
 import {
+  foundNewElectronicStation,
   generateHostDialogueOnly,
   parseGeminiError,
   runSuperintendentCycle,
@@ -27,8 +28,15 @@ import {
   loadPersistedCollective,
   savePersistedCollective,
 } from './server/persistence.ts';
+import { SwarmSuperintendent } from './server/swarmSuperintendent.ts';
 import { resolvePatchSpatial } from './src/audio/spatialConfig.ts';
 import {
+  resolvePatchLfoMatrix,
+  resolvePatchWavetableIndex,
+} from './src/audio/lfoMatrixConfig.ts';
+import {
+  AiDjQueueItem,
+  AiDjTransitionStyle,
   AutoDjConfig,
   AutoDjMode,
   CollectiveStateSnapshot,
@@ -55,12 +63,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
-const ALL_GENRES: StationGenre[] = [
+const BASE_GENRES: StationGenre[] = [
   'witchhouse',
   'wave',
   'future_garage',
   'progressive_trance',
 ];
+const MAX_AUTONOMOUS_STATIONS = 8;
 
 interface ClientSession {
   ws: WebSocket;
@@ -87,6 +96,9 @@ class BroadcastEngine {
   ];
   private clients = new Map<string, ClientSession>();
   private inFlightStations = new Set<StationGenre>();
+  private foundingInFlight = false;
+  private lastAutonomousStationFoundAt = 0;
+  private bootTimeMs = Date.now();
   private autoRotationIndex = 0;
   public schedule: ScheduledBroadcastSegment[] = [];
   private scheduleSeq = 0;
@@ -94,11 +106,20 @@ class BroadcastEngine {
   private lastAutoRunAt = 0;
   private quotaCooldownUntil = 0;
   public autoDj: AutoDjConfig = {
-    enabled: false,
+    enabled: true,
     intervalBars: 8,
     mode: 'mood_morph',
     lastTransitionAt: null,
+    transitionStyle: 'harmonic_blend',
+    autoProduceTracks: true,
+    activeDjPersona: 'DJ Vesper',
+    activeDjModelId: 'H-001',
+    lastDjAction: 'Operating 4-station live broadcast decks',
+    lastProductionAt: null,
+    tracksProducedCount: 0,
   };
+  public djQueue: AiDjQueueItem[] = [];
+  private djQueueSeq = 0;
   public recentReactions: ListenerReactionEvent[] = [];
   public reactionTallies: Record<StationGenre, Record<ReactionKind, number>> = {
     witchhouse: { fire: 0, hypnotic: 0, deep: 0, euphoric: 0, drop: 0 },
@@ -109,6 +130,7 @@ class BroadcastEngine {
   private lastB2bBroadcastAt = new Map<string, number>();
   private autoDjStepCounter = 0;
   public streamPipeline!: AudioStreamPipeline;
+  public swarm: SwarmSuperintendent = new SwarmSuperintendent();
   private stationHealthStats: Record<
     StationGenre,
     {
@@ -149,8 +171,13 @@ class BroadcastEngine {
     },
   };
 
-  private readonly SCHEDULE_TEMPLATES: Record<
+  private customScheduleTemplates: Record<
     StationGenre,
+    { title: string; directive: string; type: SegmentType }[]
+  > = {};
+
+  private readonly SCHEDULE_TEMPLATES: Record<
+    string,
     { title: string; directive: string; type: SegmentType }[]
   > = {
     witchhouse: [
@@ -224,6 +251,13 @@ class BroadcastEngine {
       this.autoRotationIndex = persisted.autoRotationIndex || 0;
       this.scheduleSeq = persisted.scheduleSeq || 0;
       this.schedule = persisted.schedule;
+      this.swarm = new SwarmSuperintendent(persisted.swarmState);
+      this.lastAutonomousStationFoundAt = persisted.lastAutonomousStationFoundAt ?? 0;
+
+      for (const id of this.getStationIds()) {
+        this.ensureStationMaps(id);
+      }
+
       const now = Date.now();
       if (
         this.schedule.length === 0 ||
@@ -232,14 +266,16 @@ class BroadcastEngine {
         this.initSchedule(now);
       }
       console.log(
-        `Restored collective state from disk (${this.totalCyclesCompleted} cycles completed).`
+        `Restored collective state from disk (${this.totalCyclesCompleted} cycles, ${this.getStationIds().length} stations).`
       );
+      this.initDjQueue();
       this.initStreamPipeline();
       return;
     }
 
     const now = Date.now();
     this.initSchedule(now);
+    this.initDjQueue();
     this.evolutionLog = [
       {
         cycleNumber: 1,
@@ -458,13 +494,82 @@ class BroadcastEngine {
     this.initStreamPipeline();
   }
 
+  public getStationIds(): StationGenre[] {
+    return Object.keys(this.stations);
+  }
+
+  public hasStation(id: string): boolean {
+    return Boolean(id && this.stations[id]);
+  }
+
+  private ensureStationMaps(stationId: StationGenre) {
+    if (!this.reactionTallies[stationId]) {
+      this.reactionTallies[stationId] = {
+        fire: 0,
+        hypnotic: 0,
+        deep: 0,
+        euphoric: 0,
+        drop: 0,
+      };
+    }
+    if (!this.stationHealthStats[stationId]) {
+      this.stationHealthStats[stationId] = {
+        cycleSuccessCount: 1,
+        cycleFailureCount: 0,
+        lastCycleDurationMs: null,
+        lastSuccessAt: Date.now(),
+        lastErrorMessage: null,
+      };
+    }
+    if (!this.stationMemory[stationId]) {
+      const st = this.stations[stationId];
+      this.stationMemory[stationId] = {
+        stationId,
+        preferredTraits: st?.genreSpec?.aesthetic ? [st.genreSpec.aesthetic] : [],
+        avoidedTraits: [],
+        topRatedPatches: [],
+        recentFeedbackNotes: st ? [`Initialized ${st.name} (${st.genreLabel})`] : [],
+      };
+    }
+    for (const rId of WORLD_REGION_IDS) {
+      if (this.regionalMood[rId] && !this.regionalMood[rId].byStation[stationId]) {
+        this.regionalMood[rId].byStation[stationId] = { up: 0, down: 0 };
+      }
+    }
+  }
+
+  private getScheduleTemplatesForStation(
+    stationId: StationGenre
+  ): { title: string; directive: string; type: SegmentType }[] {
+    if (this.customScheduleTemplates[stationId]?.length) {
+      return this.customScheduleTemplates[stationId];
+    }
+    if (this.SCHEDULE_TEMPLATES[stationId]?.length) {
+      return this.SCHEDULE_TEMPLATES[stationId];
+    }
+    const st = this.stations[stationId];
+    const genreLabel = st?.genreLabel || stationId.replace(/_/g, ' ');
+    const aesthetic = st?.genreSpec?.aesthetic || 'evolving electronic synthesis and nocturnal harmonic textures';
+    return [
+      {
+        title: `${genreLabel} Harmonic Drift`,
+        directive: `Evolve ${genreLabel} timbre while maintaining ${aesthetic}.`,
+        type: 'evolution_cycle',
+      },
+      {
+        title: `${genreLabel} Spatial Modulation`,
+        directive: `Sculpt fresh 4-bar filter and wavetable motion for ${st?.name || genreLabel}.`,
+        type: 'harmonic_shift',
+      },
+    ];
+  }
+
   private initStreamPipeline() {
-    this.streamPipeline = new AudioStreamPipeline({
-      witchhouse: this.stations.witchhouse.currentPatch,
-      wave: this.stations.wave.currentPatch,
-      future_garage: this.stations.future_garage.currentPatch,
-      progressive_trance: this.stations.progressive_trance.currentPatch,
-    });
+    const initialPatches: Record<StationGenre, SynthPatch> = {};
+    for (const genre of this.getStationIds()) {
+      initialPatches[genre] = this.stations[genre].currentPatch;
+    }
+    this.streamPipeline = new AudioStreamPipeline(initialPatches);
   }
 
   private persistState() {
@@ -475,12 +580,14 @@ class BroadcastEngine {
       activeTaskForceIds: this.activeTaskForceIds,
       autoRotationIndex: this.autoRotationIndex,
       scheduleSeq: this.scheduleSeq,
+      lastAutonomousStationFoundAt: this.lastAutonomousStationFoundAt,
       models: this.models,
       stations: this.stations,
       evolutionLog: this.evolutionLog.slice(0, 60),
       schedule: this.schedule,
       stationMemory: this.stationMemory,
       regionalMood: this.regionalMood,
+      swarmState: this.swarm.exportState(),
     });
   }
 
@@ -492,46 +599,29 @@ class BroadcastEngine {
   }
 
   public getStationCounts(): Record<StationGenre, number> {
-    const counts: Record<StationGenre, number> = {
-      witchhouse: 0,
-      wave: 0,
-      future_garage: 0,
-      progressive_trance: 0,
-    };
+    const counts: Record<StationGenre, number> = {};
+    for (const id of this.getStationIds()) {
+      counts[id] = 0;
+    }
     for (const session of this.clients.values()) {
-      counts[session.stationId] += 1;
+      counts[session.stationId] = (counts[session.stationId] ?? 0) + 1;
     }
     return counts;
   }
 
   public getStationHealthMap(): Record<StationGenre, ServerStationHealth> {
     const counts = this.getStationCounts();
-    return {
-      witchhouse: {
-        stationId: 'witchhouse',
-        connectedClients: counts.witchhouse,
-        ...this.stationHealthStats.witchhouse,
-        isSynthesizing: this.stations.witchhouse.isSynthesizing,
-      },
-      wave: {
-        stationId: 'wave',
-        connectedClients: counts.wave,
-        ...this.stationHealthStats.wave,
-        isSynthesizing: this.stations.wave.isSynthesizing,
-      },
-      future_garage: {
-        stationId: 'future_garage',
-        connectedClients: counts.future_garage,
-        ...this.stationHealthStats.future_garage,
-        isSynthesizing: this.stations.future_garage.isSynthesizing,
-      },
-      progressive_trance: {
-        stationId: 'progressive_trance',
-        connectedClients: counts.progressive_trance,
-        ...this.stationHealthStats.progressive_trance,
-        isSynthesizing: this.stations.progressive_trance.isSynthesizing,
-      },
-    };
+    const map: Record<StationGenre, ServerStationHealth> = {};
+    for (const id of this.getStationIds()) {
+      this.ensureStationMaps(id);
+      map[id] = {
+        stationId: id,
+        connectedClients: counts[id] ?? 0,
+        ...this.stationHealthStats[id],
+        isSynthesizing: this.stations[id].isSynthesizing,
+      };
+    }
+    return map;
   }
 
   public getTotalClients(): number {
@@ -555,8 +645,8 @@ class BroadcastEngine {
 
   public getSnapshot(): CollectiveStateSnapshot {
     const counts = this.getStationCounts();
-    for (const genre of ALL_GENRES) {
-      this.stations[genre].listenerCount = counts[genre];
+    for (const genre of this.getStationIds()) {
+      this.stations[genre].listenerCount = counts[genre] ?? 0;
     }
     this.syncRegionalListenerCounts();
     return {
@@ -573,16 +663,82 @@ class BroadcastEngine {
       worldListeners: this.clients.size,
       serverEpochMs: Date.now(),
       autoDj: this.autoDj,
+      djQueue: this.djQueue,
       recentReactions: this.recentReactions.slice(0, 25),
       reactionTallies: this.reactionTallies,
+      swarmArchitecture: this.swarm.getArchitectureSummary(this.models),
     };
+  }
+
+  private createDjQueueItem(
+    stationId: StationGenre,
+    customTitle?: string,
+    customPrompt?: string,
+    requestedBy = 'AI DJ Desk'
+  ): AiDjQueueItem {
+    this.djQueueSeq += 1;
+    const templates = this.getScheduleTemplatesForStation(stationId);
+    const tpl = templates[(this.djQueueSeq - 1) % templates.length];
+    const host = this.stations[stationId].hosts[this.djQueueSeq % 2];
+    return {
+      id: `djq-${stationId}-${Date.now()}-${this.djQueueSeq}`,
+      stationId,
+      title: customTitle?.trim() || `${tpl.title} #${this.djQueueSeq}`,
+      prompt: customPrompt?.trim() || tpl.directive,
+      requestedBy,
+      djModelId: host.modelId,
+      createdAt: Date.now(),
+    };
+  }
+
+  private initDjQueue() {
+    const ids = this.getStationIds();
+    if (this.djQueue.length >= ids.length) return;
+    const existingStations = new Set(this.djQueue.map((q) => q.stationId));
+    for (const genre of ids) {
+      if (!existingStations.has(genre)) {
+        this.djQueue.push(this.createDjQueueItem(genre));
+      }
+    }
+  }
+
+  public enqueueDjTrack(
+    stationId: StationGenre,
+    title?: string,
+    prompt?: string,
+    requestedBy = 'Producer Deck'
+  ): AiDjQueueItem {
+    const item = this.createDjQueueItem(stationId, title, prompt, requestedBy);
+    this.djQueue.push(item);
+    if (this.djQueue.length > 12) {
+      this.djQueue = this.djQueue.slice(-12);
+    }
+    this.broadcastAll({
+      type: 'autodj:status',
+      payload: { autoDj: this.autoDj, djQueue: this.djQueue },
+    });
+    return item;
+  }
+
+  public removeDjQueueItem(id: string): boolean {
+    const before = this.djQueue.length;
+    this.djQueue = this.djQueue.filter((item) => item.id !== id);
+    if (this.djQueue.length !== before) {
+      this.initDjQueue();
+      this.broadcastAll({
+        type: 'autodj:status',
+        payload: { autoDj: this.autoDj, djQueue: this.djQueue },
+      });
+      return true;
+    }
+    return false;
   }
 
   private createSegmentForStation(
     stationId: StationGenre,
     scheduledFor: number
   ): ScheduledBroadcastSegment {
-    const templates = this.SCHEDULE_TEMPLATES[stationId];
+    const templates = this.getScheduleTemplatesForStation(stationId);
     const tpl = templates[this.scheduleSeq % templates.length];
     this.scheduleSeq += 1;
     const taskForce = this.selectTaskForce(stationId);
@@ -601,9 +757,10 @@ class BroadcastEngine {
   private initSchedule(baseTime: number) {
     this.schedule = [];
     const intervalMs = 240000;
-    // Schedule 2 rolling cycles per station (8 segments total)
-    for (let i = 0; i < 8; i++) {
-      const stationId = ALL_GENRES[i % ALL_GENRES.length];
+    const ids = this.getStationIds();
+    const totalSegs = Math.max(8, ids.length * 2);
+    for (let i = 0; i < totalSegs; i++) {
+      const stationId = ids[i % ids.length];
       this.schedule.push(
         this.createSegmentForStation(stationId, baseTime + (i + 1) * intervalMs)
       );
@@ -663,7 +820,7 @@ class BroadcastEngine {
     regionId?: WorldRegionId
   ) {
     const session = this.clients.get(clientId);
-    if (!session || !ALL_GENRES.includes(stationId)) return;
+    if (!session || !this.hasStation(stationId)) return;
     session.stationId = stationId;
     if (regionId && WORLD_REGION_IDS.includes(regionId)) {
       session.regionId = regionId;
@@ -673,8 +830,8 @@ class BroadcastEngine {
 
   public broadcastListeners() {
     const stationCounts = this.getStationCounts();
-    for (const genre of ALL_GENRES) {
-      this.stations[genre].listenerCount = stationCounts[genre];
+    for (const genre of this.getStationIds()) {
+      this.stations[genre].listenerCount = stationCounts[genre] ?? 0;
     }
     this.syncRegionalListenerCounts();
     this.broadcastAll({
@@ -704,6 +861,7 @@ class BroadcastEngine {
 
   public selectTaskForce(stationId: StationGenre): HybridModel[] {
     const stationPool = this.models.filter((m) => m.assignedStation === stationId);
+    const effectivePool = stationPool.length > 0 ? stationPool : this.models;
     const superPool = [...this.models.filter((m) => m.cluster === 'Superintendent')].sort(
       (a, b) => b.synergyWeight - a.synergyWeight
     );
@@ -722,7 +880,7 @@ class BroadcastEngine {
     if (sup) picked.push(sup);
 
     for (const c of clusters) {
-      const candidates = stationPool
+      const candidates = effectivePool
         .filter((m) => m.cluster === c)
         .sort((a, b) => b.synergyWeight - a.synergyWeight);
       if (candidates.length > 0) {
@@ -734,10 +892,195 @@ class BroadcastEngine {
     return picked;
   }
 
+  public isFoundingInFlight(): boolean {
+    return this.foundingInFlight;
+  }
+
+  public async foundAiStation(
+    hint?: string,
+    options?: { isAutonomous?: boolean }
+  ): Promise<{
+    ok: boolean;
+    statusCode?: number;
+    error?: string;
+    station?: StationState;
+  }> {
+    if (this.foundingInFlight) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'The 512-model collective is already founding a new radio station.',
+      };
+    }
+    const existingStations = Object.values(this.stations);
+    if (existingStations.length >= MAX_AUTONOMOUS_STATIONS + 4) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Maximum station spectrum allocation reached.',
+      };
+    }
+
+    this.foundingInFlight = true;
+    try {
+      const superPool = [...this.models.filter((m) => m.cluster === 'Superintendent')].sort(
+        (a, b) => b.synergyWeight - a.synergyWeight
+      );
+      const taskForce: HybridModel[] = [];
+      if (superPool[0]) taskForce.push(superPool[0]);
+      for (const cluster of ['Synthesis', 'Harmonic', 'Rhythm', 'Broadcast', 'Mastering'] as ModelCluster[]) {
+        const candidate = this.models
+          .filter((m) => m.cluster === cluster)
+          .sort((a, b) => b.synergyWeight - a.synergyWeight)[0];
+        if (candidate) taskForce.push(candidate);
+      }
+
+      const result = await foundNewElectronicStation(
+        existingStations,
+        taskForce,
+        this.models,
+        this.swarm,
+        this.totalCyclesCompleted,
+        hint
+      );
+
+      const newId = result.stationState.id;
+      this.stations[newId] = result.stationState;
+      this.customScheduleTemplates[newId] = result.scheduleTemplates;
+      this.ensureStationMaps(newId);
+
+      // Reassign specialist models across clusters to staff the new station
+      const assignedSet = new Set(result.assignedModelIds);
+      for (const model of this.models) {
+        if (assignedSet.has(model.id)) {
+          model.assignedStation = newId;
+          model.cyclesCompleted += 1;
+          model.lastContribution = `Co-founded ${result.stationState.name} (${result.stationState.genreLabel})`;
+        }
+      }
+
+      this.totalCyclesCompleted += 1;
+      this.lastAutonomousStationFoundAt = Date.now();
+      this.consecutiveLoopErrors = 0;
+      this.quotaCooldownUntil = 0;
+
+      // Register real-time 44.1kHz synthesis & HTTP streaming channel for the new station
+      this.streamPipeline.addChannel(newId, result.stationState.currentPatch);
+
+      // Synthesize opening AI host voice segment if TTS succeeds
+      const openingMsg = result.stationState.messages[0];
+      if (openingMsg) {
+        try {
+          const audioData = await synthesizeRadioDialogueAudio(
+            result.stationState,
+            openingMsg.lines
+          );
+          if (audioData) {
+            openingMsg.audioBase64 = audioData.audioBase64;
+            openingMsg.audioMimeType = audioData.audioMimeType;
+            this.streamPipeline.enqueueHostVoice(
+              newId,
+              audioData.audioBase64,
+              audioData.audioMimeType
+            );
+          }
+        } catch (ttsErr) {
+          console.warn(
+            `TTS intro skipped on newly founded station ${newId}:`,
+            parseGeminiError(ttsErr).message
+          );
+        }
+      }
+
+      // Add upcoming schedule segments & DJ queue track for the new station
+      const lastSchedMs = this.schedule.reduce(
+        (max, s) => Math.max(max, s.scheduledFor),
+        Date.now()
+      );
+      this.schedule.push(this.createSegmentForStation(newId, lastSchedMs + 120000));
+      this.schedule.push(this.createSegmentForStation(newId, lastSchedMs + 360000));
+      this.schedule.sort((a, b) => a.scheduledFor - b.scheduledFor);
+      this.djQueue.push(this.createDjQueueItem(newId));
+
+      this.evolutionLog.unshift(result.evolutionLogEntry);
+      if (this.evolutionLog.length > 60) {
+        this.evolutionLog.length = 60;
+      }
+
+      this.autoDj = {
+        ...this.autoDj,
+        lastDjAction: `512 models founded ${result.stationState.name} (${result.stationState.frequency} · ${result.stationState.genreLabel})`,
+      };
+
+      this.broadcastAll({
+        type: 'station:founded',
+        payload: {
+          station: result.stationState,
+          stationMemory: this.stationMemory[newId],
+          totalCyclesCompleted: this.totalCyclesCompleted,
+          evolutionLogEntry: result.evolutionLogEntry,
+        },
+      });
+      this.broadcastAll({
+        type: 'collective:evolution',
+        payload: {
+          entry: result.evolutionLogEntry,
+          totalCyclesCompleted: this.totalCyclesCompleted,
+          convergenceMode: this.getConvergenceMode(),
+          activeTaskForceIds: this.activeTaskForceIds,
+          stationMemory: this.stationMemory,
+          swarmArchitecture: this.swarm.getArchitectureSummary(this.models),
+        },
+      });
+      this.broadcastAll({
+        type: 'schedule:updated',
+        payload: { schedule: this.schedule },
+      });
+      this.broadcastAll({
+        type: 'autodj:status',
+        payload: { autoDj: this.autoDj, djQueue: this.djQueue },
+      });
+      this.broadcastAll({
+        type: 'stream:telemetry',
+        payload: {
+          stations: this.streamPipeline.getTelemetryMap(),
+          serverEpochMs: Date.now(),
+        },
+      });
+
+      this.persistState();
+      console.log(
+        `AI Collective autonomously founded new radio station: ${result.stationState.name} (${result.stationState.frequency}) [${result.stationState.genreLabel}]`
+      );
+      return { ok: true, station: result.stationState };
+    } catch (err) {
+      this.consecutiveLoopErrors += 1;
+      const parsed = parseGeminiError(err);
+      if (parsed.isQuotaExhausted) {
+        this.quotaCooldownUntil =
+          Date.now() +
+          Math.min(3600000, Math.max(300000, parsed.retryAfterMs ?? 900000));
+      } else if (parsed.isTransientUnavailable) {
+        this.quotaCooldownUntil = Date.now() + 120000;
+      }
+      if (
+        options?.isAutonomous &&
+        (parsed.isQuotaExhausted || parsed.isTransientUnavailable)
+      ) {
+        console.warn(`Autonomous station founding paused: ${parsed.message}`);
+      } else {
+        console.error('Station founding error:', parsed.message);
+      }
+      return { ok: false, statusCode: parsed.statusCode, error: parsed.message };
+    } finally {
+      this.foundingInFlight = false;
+    }
+  }
+
   public async triggerEvolutionCycle(
     stationId: StationGenre,
     listenerPrompt?: string,
-    options?: { isAutonomous?: boolean }
+    options?: { isAutonomous?: boolean; consensusThreshold?: number }
   ): Promise<{ ok: boolean; statusCode?: number; error?: string }> {
     if (this.inFlightStations.has(stationId)) {
       return {
@@ -766,14 +1109,19 @@ class BroadcastEngine {
       const recentStationLogs = this.evolutionLog.filter(
         (l) => l.stationId === stationId
       );
+      const reactionSummary = this.getStationReactionSummary(stationId);
 
       const result = await runSuperintendentCycle(
         station,
         taskForce,
+        this.models,
+        this.swarm,
         this.totalCyclesCompleted,
         this.stationMemory[stationId],
         recentStationLogs,
-        effectivePrompt
+        effectivePrompt,
+        options?.consensusThreshold ?? 0.78,
+        reactionSummary
       );
 
       this.consecutiveLoopErrors = 0;
@@ -784,12 +1132,9 @@ class BroadcastEngine {
       this.stationHealthStats[stationId].lastSuccessAt = Date.now();
       this.stationHealthStats[stationId].lastErrorMessage = null;
 
-      // Update collective weights on participating models
+      // Update cycle counters and latest contribution on participating task force
       for (const model of taskForce) {
         model.cyclesCompleted += 1;
-        model.synergyWeight = Number(
-          Math.min(3.0, model.synergyWeight + 0.04).toFixed(2)
-        );
         model.lastContribution = `Evolved "${result.patch.title}" (${station.genreLabel})`;
       }
 
@@ -827,6 +1172,7 @@ class BroadcastEngine {
         patchSnapshot: result.patch,
         votes: { up: 0, down: 0 },
         reasoningInsights: result.reasoningInsights,
+        consensusTelemetry: result.consensusTelemetry,
       };
       this.evolutionLog.unshift(logEntry);
       if (this.evolutionLog.length > 60) {
@@ -841,6 +1187,7 @@ class BroadcastEngine {
           convergenceMode: this.getConvergenceMode(),
           activeTaskForceIds: this.activeTaskForceIds,
           stationMemory: this.stationMemory,
+          swarmArchitecture: this.swarm.getArchitectureSummary(this.models),
         },
       });
 
@@ -1184,6 +1531,13 @@ class BroadcastEngine {
       spatial: partial.spatial
         ? { ...(station.currentPatch.spatial || {}), ...partial.spatial }
         : station.currentPatch.spatial,
+      lfoMatrix: partial.lfoMatrix
+        ? { ...(station.currentPatch.lfoMatrix || {}), ...partial.lfoMatrix }
+        : station.currentPatch.lfoMatrix,
+      wavetableIndex:
+        typeof partial.wavetableIndex === 'number'
+          ? partial.wavetableIndex
+          : station.currentPatch.wavetableIndex,
     };
 
     this.streamPipeline.updateStationPatch(stationId, station.currentPatch);
@@ -1208,10 +1562,11 @@ class BroadcastEngine {
     senderName: string,
     regionId?: WorldRegionId
   ) {
-    if (!ALL_GENRES.includes(stationId)) return null;
+    if (!this.hasStation(stationId)) return null;
     const validKinds: ReactionKind[] = ['fire', 'hypnotic', 'deep', 'euphoric', 'drop'];
     if (!validKinds.includes(kind)) return null;
 
+    this.ensureStationMaps(stationId);
     this.reactionTallies[stationId][kind] += 1;
     const reaction: ListenerReactionEvent = {
       id: `react-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1243,7 +1598,7 @@ class BroadcastEngine {
     senderName: string,
     morphLabel: string
   ) {
-    if (!ALL_GENRES.includes(stationId) || !patch || typeof patch.bpm !== 'number') return;
+    if (!this.hasStation(stationId) || !patch || typeof patch.bpm !== 'number') return;
     const now = Date.now();
     const prev = this.lastB2bBroadcastAt.get(senderClientId) ?? 0;
     if (now - prev < 80) return;
@@ -1269,11 +1624,20 @@ class BroadcastEngine {
 
   public setAutoDjConfig(partial: Partial<AutoDjConfig>) {
     const validModes: AutoDjMode[] = ['mood_morph', 'station_cycle', 'harmonic_drift'];
+    const validStyles: AiDjTransitionStyle[] = ['harmonic_blend', 'filter_sweep', 'echo_out'];
     const validIntervals: (4 | 8 | 16)[] = [4, 8, 16];
     this.autoDj = {
       ...this.autoDj,
       enabled: typeof partial.enabled === 'boolean' ? partial.enabled : this.autoDj.enabled,
       mode: partial.mode && validModes.includes(partial.mode) ? partial.mode : this.autoDj.mode,
+      transitionStyle:
+        partial.transitionStyle && validStyles.includes(partial.transitionStyle)
+          ? partial.transitionStyle
+          : this.autoDj.transitionStyle,
+      autoProduceTracks:
+        typeof partial.autoProduceTracks === 'boolean'
+          ? partial.autoProduceTracks
+          : this.autoDj.autoProduceTracks,
       intervalBars:
         partial.intervalBars && validIntervals.includes(partial.intervalBars as 4 | 8 | 16)
           ? (partial.intervalBars as 4 | 8 | 16)
@@ -1281,16 +1645,93 @@ class BroadcastEngine {
     };
     this.broadcastAll({
       type: 'autodj:status',
-      payload: { autoDj: this.autoDj },
+      payload: { autoDj: this.autoDj, djQueue: this.djQueue },
     });
   }
 
+  private getStationReactionSummary(stationId: StationGenre): string {
+    const tallies = this.reactionTallies[stationId];
+    if (!tallies) return 'Balanced flow (no live reactions yet)';
+    const entries = (Object.entries(tallies) as [ReactionKind, number][])
+      .filter(([, count]) => count > 0)
+      .sort((a, b) => b[1] - a[1]);
+    if (entries.length === 0) return 'Balanced nocturnal listening flow';
+    return entries.map(([kind, count]) => `${kind}:${count}`).join(', ');
+  }
+
+  public async triggerAiDjProduceNext(
+    stationId?: StationGenre,
+    customPrompt?: string
+  ): Promise<{ ok: boolean; statusCode?: number; error?: string; stationId: StationGenre }> {
+    const ids = this.getStationIds();
+    const queueIdx = stationId
+      ? this.djQueue.findIndex((q) => q.stationId === stationId)
+      : 0;
+    const picked = queueIdx >= 0 ? this.djQueue.splice(queueIdx, 1)[0] : undefined;
+    const targetStation: StationGenre =
+      stationId && this.hasStation(stationId)
+        ? stationId
+        : picked?.stationId && this.hasStation(picked.stationId)
+          ? picked.stationId
+          : ids[this.autoRotationIndex % ids.length];
+
+    if (this.djQueue.length < ids.length) {
+      this.djQueue.push(this.createDjQueueItem(targetStation));
+    }
+
+    const host = this.stations[targetStation].hosts[this.autoDjStepCounter % 2];
+    const reactionSummary = this.getStationReactionSummary(targetStation);
+    const adaptiveFocus = this.swarm.getAdaptiveDirectiveBias(targetStation);
+    this.autoDj = {
+      ...this.autoDj,
+      activeDjPersona: `DJ ${host.name}`,
+      activeDjModelId: host.modelId,
+      reactionInfluence: reactionSummary,
+      swarmAdaptiveFocus: adaptiveFocus,
+      lastDjAction: `Producing "${picked?.title || targetStation}" on ${this.stations[targetStation].frequency}`,
+    };
+    this.broadcastAll({
+      type: 'autodj:status',
+      payload: { autoDj: this.autoDj, djQueue: this.djQueue },
+    });
+
+    const prompt =
+      customPrompt?.trim() ||
+      picked?.prompt ||
+      `AI DJ live mix transition (${this.autoDj.transitionStyle ?? 'harmonic_blend'}): produce the next evolved track for ${this.stations[targetStation].genreLabel} aligned with audience pulse (${reactionSummary}).`;
+
+    const result = await this.triggerEvolutionCycle(targetStation, prompt, {
+      consensusThreshold: 0.78,
+    });
+
+    if (result.ok) {
+      this.autoDj = {
+        ...this.autoDj,
+        lastProductionAt: Date.now(),
+        tracksProducedCount: (this.autoDj.tracksProducedCount ?? 0) + 1,
+        swarmAdaptiveFocus: this.swarm.getAdaptiveDirectiveBias(targetStation),
+        lastDjAction: `Mixed "${this.stations[targetStation].currentPatch.title}" live (${this.autoDj.transitionStyle ?? 'harmonic_blend'})`,
+      };
+      this.broadcastAll({
+        type: 'autodj:status',
+        payload: { autoDj: this.autoDj, djQueue: this.djQueue },
+      });
+    }
+
+    return { ...result, stationId: targetStation };
+  }
+
   private runAutoDjTick() {
-    if (!this.autoDj.enabled || this.clients.size === 0) return;
+    if (!this.autoDj.enabled) return;
+    if (this.clients.size === 0 && this.streamPipeline.getTotalHttpListeners() === 0) {
+      return;
+    }
     const now = Date.now();
-    const counts = this.getStationCounts();
-    const activeStations = ALL_GENRES.filter((g) => counts[g] > 0);
-    const targets = activeStations.length > 0 ? activeStations : ['witchhouse' as StationGenre];
+    const ids = this.getStationIds();
+    const wsCounts = this.getStationCounts();
+    const httpCounts = this.streamPipeline.getHttpListenerCounts();
+    const activeStations = ids.filter((g) => (wsCounts[g] ?? 0) + (httpCounts[g] ?? 0) > 0);
+    const targets = activeStations.length > 0 ? activeStations : [ids[0] ?? 'witchhouse'];
 
     for (const stationId of targets) {
       const station = this.stations[stationId];
@@ -1301,7 +1742,7 @@ class BroadcastEngine {
         continue;
       }
 
-      // Compute regional mood valence for organic Auto-DJ steering
+      // Compute regional mood valence + live crowd reaction pulses for organic AI-DJ steering
       let totalUp = 0;
       let totalDown = 0;
       for (const rId of WORLD_REGION_IDS) {
@@ -1309,42 +1750,136 @@ class BroadcastEngine {
         totalDown += this.regionalMood[rId].downvotes;
       }
       const moodValence = (totalUp - totalDown) / Math.max(1, totalUp + totalDown);
+      const tallies = this.reactionTallies[stationId];
+      const peakEnergy = (tallies?.fire ?? 0) + (tallies?.drop ?? 0) + (tallies?.euphoric ?? 0);
+      const deepEnergy = (tallies?.deep ?? 0) + (tallies?.hypnotic ?? 0);
+      const crowdDelta = (peakEnergy - deepEnergy) / Math.max(2, peakEnergy + deepEnergy);
+      const reactionSummary = this.getStationReactionSummary(stationId);
+      const swarmFocus = this.swarm.getAdaptiveDirectiveBias(stationId);
+
       this.autoDjStepCounter += 1;
       const p = station.currentPatch;
+      const style = this.autoDj.transitionStyle ?? 'harmonic_blend';
 
-      // Subtle harmonic & timbral drift across bar boundaries
-      const cutoffSwing =
-        this.autoDjStepCounter % 2 === 0
-          ? 1 + 0.18 + Math.max(0, moodValence) * 0.14
-          : 0.86 - Math.max(0, -moodValence) * 0.1;
-      const nextCutoff = Math.round(
-        Math.min(5800, Math.max(320, p.filterCutoff * cutoffSwing))
-      );
+      const cutoffFactor =
+        style === 'filter_sweep'
+          ? this.autoDjStepCounter % 2 === 0
+            ? 1.32 + Math.max(0, crowdDelta) * 0.14
+            : 0.74 - Math.max(0, -crowdDelta) * 0.08
+          : this.autoDjStepCounter % 2 === 0
+            ? 1 + 0.16 + Math.max(0, moodValence) * 0.12 + Math.max(0, crowdDelta) * 0.12
+            : 0.87 - Math.max(0, -moodValence) * 0.08 - Math.max(0, -crowdDelta) * 0.09;
+
+      const nextCutoff = Math.round(Math.min(5800, Math.max(320, p.filterCutoff * cutoffFactor)));
       const nextDetune = Math.round(
         Math.min(40, Math.max(6, p.detuneCents + (this.autoDjStepCounter % 2 === 0 ? 4 : -4)))
       );
       const nextResonance = Number(
-        Math.min(9.5, Math.max(1.0, p.filterResonance + (this.autoDjStepCounter % 2 === 0 ? 0.6 : -0.5))).toFixed(1)
+        Math.min(
+          9.8,
+          Math.max(
+            1.0,
+            p.filterResonance +
+              (style === 'filter_sweep' ? 1.2 : 0.65) *
+                (this.autoDjStepCounter % 2 === 0 ? 1 : -0.8) +
+              crowdDelta * 0.45
+          )
+        ).toFixed(1)
       );
       const nextReverb = Number(
-        Math.min(0.82, Math.max(0.22, p.reverbMix + (moodValence < 0 ? 0.05 : -0.04))).toFixed(2)
+        Math.min(
+          0.84,
+          Math.max(
+            0.22,
+            p.reverbMix +
+              (style === 'echo_out' ? 0.09 : moodValence < 0 ? 0.05 : -0.04) +
+              (deepEnergy > peakEnergy ? 0.06 : -0.03)
+          )
+        ).toFixed(2)
       );
+      const nextDelay = Number(
+        Math.min(0.75, Math.max(0.14, p.delayMix + (style === 'echo_out' ? 0.12 : 0))).toFixed(2)
+      );
+
+      const baseWt = resolvePatchWavetableIndex(p, stationId);
+      const nextWt = Number(
+        Math.min(
+          1,
+          Math.max(
+            0,
+            baseWt + (this.autoDjStepCounter % 2 === 0 ? 0.08 : -0.07) + crowdDelta * 0.06
+          )
+        ).toFixed(2)
+      );
+      const baseLfo = resolvePatchLfoMatrix(p, stationId);
+      const nextCutLfoAmt = Number(
+        Math.min(
+          0.95,
+          Math.max(
+            -0.95,
+            baseLfo.filterCutoff.amount + (crowdDelta >= 0 ? 0.08 : -0.06)
+          )
+        ).toFixed(2)
+      );
+      const nextWtLfoAmt = Number(
+        Math.min(
+          0.95,
+          Math.max(
+            -0.95,
+            baseLfo.wavetableIndex.amount + (this.autoDjStepCounter % 2 === 0 ? 0.07 : -0.05)
+          )
+        ).toFixed(2)
+      );
+      const currentLfo = {
+        ...baseLfo,
+        filterCutoff: {
+          ...baseLfo.filterCutoff,
+          enabled: true,
+          amount: nextCutLfoAmt,
+        },
+        wavetableIndex: {
+          ...baseLfo.wavetableIndex,
+          enabled: true,
+          amount: nextWtLfoAmt,
+        },
+      };
 
       const currentSpatial = resolvePatchSpatial(p, stationId);
       const nextLeadOrbit = Number(
-        Math.min(1.1, Math.max(0.25, currentSpatial.lead.orbitRadius + (this.autoDjStepCounter % 2 === 0 ? 0.14 : -0.12))).toFixed(2)
+        Math.min(
+          1.1,
+          Math.max(
+            0.25,
+            currentSpatial.lead.orbitRadius +
+              (this.autoDjStepCounter % 2 === 0 ? 0.14 : -0.12) +
+              Math.max(0, crowdDelta) * 0.08
+          )
+        ).toFixed(2)
       );
       const nextPadElev = Number(
         Math.min(0.8, Math.max(-0.2, currentSpatial.pad.y + (moodValence >= 0 ? 0.12 : -0.1))).toFixed(2)
       );
 
-      this.autoDj.lastTransitionAt = now;
+      const djHost = station.hosts[this.autoDjStepCounter % 2];
+      this.autoDj = {
+        ...this.autoDj,
+        lastTransitionAt: now,
+        activeDjPersona: `DJ ${djHost.name}`,
+        activeDjModelId: djHost.modelId,
+        reactionInfluence: reactionSummary,
+        swarmAdaptiveFocus: swarmFocus,
+        lastDjAction: `${style.replace('_', ' ')} on ${station.frequency} -> ${nextCutoff}Hz / WT ${Math.round(nextWt * 100)}%`,
+      };
+
       this.updateStationPatch(stationId, {
         id: `${stationId}-adj-${this.autoDjStepCounter}`,
         filterCutoff: nextCutoff,
         detuneCents: nextDetune,
         filterResonance: nextResonance,
         reverbMix: nextReverb,
+        delayMix: nextDelay,
+        wavetableIndex: nextWt,
+        lfoMatrix: currentLfo,
         spatial: {
           ...currentSpatial,
           lead: {
@@ -1356,11 +1891,11 @@ class BroadcastEngine {
             y: nextPadElev,
           },
         },
-        evolutionNote: `Auto-DJ (${this.autoDj.mode.replace('_', ' ')}): Cutoff ${nextCutoff}Hz · Q ${nextResonance} · 3D Orbit ${Math.round(nextLeadOrbit * 100)}%`,
+        evolutionNote: `AI DJ ${djHost.name} (${style.replace('_', ' ')}): Cutoff ${nextCutoff}Hz · WT ${Math.round(nextWt * 100)}% · Pulse [${reactionSummary}]`,
       });
       this.broadcastAll({
         type: 'autodj:status',
-        payload: { autoDj: this.autoDj },
+        payload: { autoDj: this.autoDj, djQueue: this.djQueue },
       });
       break;
     }
@@ -1388,9 +1923,10 @@ class BroadcastEngine {
       }
     }, 3000);
 
-    // Runs 24/7 with quota-aware cadence: every 2.5 min with live/stream listeners, every 20 min when idle
+    // Runs 24/7 with quota-aware cadence: AI DJ produces & mixes new multi-model tracks
     setInterval(() => {
       if (!process.env.GEMINI_API_KEY) return;
+      if (this.autoDj.enabled && this.autoDj.autoProduceTracks === false) return;
       const now = Date.now();
       if (now < this.quotaCooldownUntil) return;
 
@@ -1404,20 +1940,63 @@ class BroadcastEngine {
       if (now - this.lastAutoRunAt < backoffMs) return;
       this.lastAutoRunAt = now;
 
+      const ids = this.getStationIds();
+      // Autonomous AI station expansion: shortly after boot if < 5 stations exist, or organically up to MAX_AUTONOMOUS_STATIONS
+      if (
+        ids.length < MAX_AUTONOMOUS_STATIONS &&
+        !this.foundingInFlight &&
+        now - this.bootTimeMs > 12000 &&
+        (ids.length < 5 || (totalListeners > 0 && now - this.lastAutonomousStationFoundAt > 1800000))
+      ) {
+        this.lastAutonomousStationFoundAt = now;
+        void this.foundAiStation(undefined, { isAutonomous: true });
+        return;
+      }
+
       const wsCounts = this.getStationCounts();
       const httpCounts = this.streamPipeline.getHttpListenerCounts();
-      const activeGenres = ALL_GENRES.filter(
-        (g) => wsCounts[g] + httpCounts[g] > 0
+      const activeGenres = ids.filter(
+        (g) => (wsCounts[g] ?? 0) + (httpCounts[g] ?? 0) > 0
       );
-      // Prioritize stations with live WebSocket or HTTP stream listeners first, otherwise rotate through all 4 stations 24/7
       const targetGenre =
         activeGenres.length > 0 && this.autoRotationIndex % 2 === 0
           ? activeGenres[this.autoRotationIndex % activeGenres.length]
-          : ALL_GENRES[this.autoRotationIndex % ALL_GENRES.length];
+          : ids[this.autoRotationIndex % ids.length];
       this.autoRotationIndex += 1;
 
       if (!this.inFlightStations.has(targetGenre)) {
-        void this.triggerEvolutionCycle(targetGenre, undefined, { isAutonomous: true });
+        const qIdx = this.djQueue.findIndex((q) => q.stationId === targetGenre);
+        const queued = qIdx >= 0 ? this.djQueue.splice(qIdx, 1)[0] : undefined;
+        if (this.djQueue.length < ids.length) {
+          this.djQueue.push(this.createDjQueueItem(targetGenre));
+        }
+        const djHost = this.stations[targetGenre].hosts[this.autoRotationIndex % 2];
+        this.autoDj = {
+          ...this.autoDj,
+          activeDjPersona: `DJ ${djHost.name}`,
+          activeDjModelId: djHost.modelId,
+          lastDjAction: `Autonomous DJ producing "${queued?.title || targetGenre}"`,
+        };
+        this.broadcastAll({
+          type: 'autodj:status',
+          payload: { autoDj: this.autoDj, djQueue: this.djQueue },
+        });
+        void this.triggerEvolutionCycle(targetGenre, queued?.prompt, {
+          isAutonomous: true,
+        }).then((res) => {
+          if (res.ok) {
+            this.autoDj = {
+              ...this.autoDj,
+              lastProductionAt: Date.now(),
+              tracksProducedCount: (this.autoDj.tracksProducedCount ?? 0) + 1,
+              lastDjAction: `Autonomous DJ mixed "${this.stations[targetGenre].currentPatch.title}"`,
+            };
+            this.broadcastAll({
+              type: 'autodj:status',
+              payload: { autoDj: this.autoDj, djQueue: this.djQueue },
+            });
+          }
+        });
       }
     }, 15000);
   }
@@ -1450,7 +2029,7 @@ async function startServer() {
             payload: {
               clientSentAt: Number(msg.clientSentAt || 0),
               serverTimeMs: Date.now(),
-              stationId: ALL_GENRES.includes(msg.stationId)
+              stationId: engine.hasStation(msg.stationId)
                 ? (msg.stationId as StationGenre)
                 : 'witchhouse',
             },
@@ -1498,7 +2077,7 @@ async function startServer() {
       uptimeSec: Math.round(process.uptime()),
       totalWsClients: engine.getTotalClients(),
       quotaCooldownUntil: engine.getQuotaCooldownUntil(),
-      queriedStation: ALL_GENRES.includes(stationParam) ? stations[stationParam] : undefined,
+      queriedStation: engine.hasStation(stationParam) ? stations[stationParam] : undefined,
       stations,
     });
   });
@@ -1533,9 +2112,24 @@ async function startServer() {
     });
   });
 
+  app.post('/api/stations/found', async (req, res) => {
+    const prompt =
+      typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : undefined;
+    const result = await engine.foundAiStation(prompt || undefined);
+    if (!result.ok || !result.station) {
+      res.status(result.statusCode || 500).json({ error: result.error });
+      return;
+    }
+    res.json({
+      ok: true,
+      station: result.station,
+      snapshot: engine.getSnapshot(),
+    });
+  });
+
   app.post('/api/stations/:stationId/evolve', async (req, res) => {
     const stationId = req.params.stationId as StationGenre;
-    if (!ALL_GENRES.includes(stationId)) {
+    if (!engine.hasStation(stationId)) {
       res.status(400).json({ error: 'Invalid station ID' });
       return;
     }
@@ -1552,9 +2146,50 @@ async function startServer() {
     res.json({ ok: true, station: engine.stations[stationId] });
   });
 
+  app.get('/api/swarm/architecture', (_req, res) => {
+    res.json({
+      ok: true,
+      convergenceMode: engine.getConvergenceMode(),
+      activeTaskForceIds: engine.activeTaskForceIds,
+      architecture: engine.swarm.getArchitectureSummary(engine.models),
+    });
+  });
+
+  app.post('/api/swarm/consensus-cycle', async (req, res) => {
+    const rawStation = String(req.body?.stationId || 'witchhouse') as StationGenre;
+    const stationId: StationGenre = engine.hasStation(rawStation)
+      ? rawStation
+      : 'witchhouse';
+    const directive =
+      typeof req.body?.directive === 'string'
+        ? req.body.directive.trim()
+        : undefined;
+    const thresholdRaw = Number(req.body?.consensusThreshold);
+    const consensusThreshold =
+      Number.isFinite(thresholdRaw) && thresholdRaw >= 0.6 && thresholdRaw <= 0.95
+        ? thresholdRaw
+        : 0.78;
+
+    const result = await engine.triggerEvolutionCycle(
+      stationId,
+      directive || undefined,
+      { consensusThreshold }
+    );
+    if (!result.ok) {
+      res.status(result.statusCode || 500).json({ error: result.error });
+      return;
+    }
+    res.json({
+      ok: true,
+      station: engine.stations[stationId],
+      latestLog: engine.evolutionLog[0] ?? null,
+      architecture: engine.swarm.getArchitectureSummary(engine.models),
+    });
+  });
+
   app.post('/api/stations/:stationId/chat', async (req, res) => {
     const stationId = req.params.stationId as StationGenre;
-    if (!ALL_GENRES.includes(stationId)) {
+    if (!engine.hasStation(stationId)) {
       res.status(400).json({ error: 'Invalid station ID' });
       return;
     }
@@ -1573,7 +2208,7 @@ async function startServer() {
 
   app.post('/api/stations/:stationId/patch', (req, res) => {
     const stationId = req.params.stationId as StationGenre;
-    if (!ALL_GENRES.includes(stationId)) {
+    if (!engine.hasStation(stationId)) {
       res.status(400).json({ error: 'Invalid station ID' });
       return;
     }
@@ -1583,7 +2218,7 @@ async function startServer() {
 
   app.post('/api/stations/:stationId/vote', (req, res) => {
     const stationId = req.params.stationId as StationGenre;
-    if (!ALL_GENRES.includes(stationId)) {
+    if (!engine.hasStation(stationId)) {
       res.status(400).json({ error: 'Invalid station ID' });
       return;
     }
@@ -1599,6 +2234,63 @@ async function startServer() {
     res.json({ ok: true, votes: result.votes });
   });
 
+  // Autonomous AI DJ Deck & Track Production Queue API
+  app.get('/api/dj/status', (_req, res) => {
+    res.json({
+      ok: true,
+      autoDj: engine.autoDj,
+      djQueue: engine.djQueue,
+    });
+  });
+
+  app.post('/api/dj/config', (req, res) => {
+    engine.setAutoDjConfig(req.body || {});
+    res.json({
+      ok: true,
+      autoDj: engine.autoDj,
+      djQueue: engine.djQueue,
+    });
+  });
+
+  app.post('/api/dj/queue', (req, res) => {
+    const rawStation = String(req.body?.stationId || 'witchhouse') as StationGenre;
+    const stationId: StationGenre = engine.hasStation(rawStation)
+      ? rawStation
+      : 'witchhouse';
+    const title = typeof req.body?.title === 'string' ? req.body.title : undefined;
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt : undefined;
+    const requestedBy =
+      typeof req.body?.requestedBy === 'string' ? req.body.requestedBy : 'Producer Deck';
+    const item = engine.enqueueDjTrack(stationId, title, prompt, requestedBy);
+    res.json({ ok: true, item, djQueue: engine.djQueue });
+  });
+
+  app.delete('/api/dj/queue/:id', (req, res) => {
+    const removed = engine.removeDjQueueItem(String(req.params.id || ''));
+    res.json({ ok: removed, djQueue: engine.djQueue });
+  });
+
+  app.post('/api/dj/produce-next', async (req, res) => {
+    const rawStation = req.body?.stationId as StationGenre | undefined;
+    const stationId =
+      rawStation && engine.hasStation(rawStation) ? rawStation : undefined;
+    const prompt =
+      typeof req.body?.prompt === 'string' ? req.body.prompt : undefined;
+    const result = await engine.triggerAiDjProduceNext(stationId, prompt);
+    if (!result.ok) {
+      res.status(result.statusCode || 500).json({ error: result.error });
+      return;
+    }
+    res.json({
+      ok: true,
+      stationId: result.stationId,
+      autoDj: engine.autoDj,
+      djQueue: engine.djQueue,
+      station: engine.stations[result.stationId],
+      latestLog: engine.evolutionLog[0] ?? null,
+    });
+  });
+
   // Live Server-Rendered Radio Streaming Endpoints (MP3 / Ogg Opus / Streaming WAV)
   app.get('/api/streams/status', (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -1612,7 +2304,7 @@ async function startServer() {
       ok: true,
       serverEpochMs: Date.now(),
       totalHttpListeners: engine.streamPipeline.getTotalHttpListeners(),
-      stations: ALL_GENRES.map((genre) => {
+      stations: engine.getStationIds().map((genre) => {
         const st = engine.stations[genre];
         return {
           ...telemetry[genre],
@@ -1633,7 +2325,7 @@ async function startServer() {
 
   app.get('/api/stream/:stationId/playlist.m3u', (req, res) => {
     const rawId = req.params.stationId as StationGenre;
-    if (!ALL_GENRES.includes(rawId)) {
+    if (!engine.hasStation(rawId)) {
       res.status(404).send('Unknown radio station.');
       return;
     }
@@ -1659,9 +2351,9 @@ async function startServer() {
 
   app.get('/api/stream/:stationSlug', (req, res) => {
     const slug = String(req.params.stationSlug || '');
-    const extMatch = slug.match(/^([a-z_]+)\.(mp3|ogg|wav)$/i);
+    const extMatch = slug.match(/^([a-z0-9_-]+)\.(mp3|ogg|wav)$/i);
     const stationId = (extMatch ? extMatch[1] : slug) as StationGenre;
-    if (!ALL_GENRES.includes(stationId)) {
+    if (!engine.hasStation(stationId)) {
       res.status(404).json({ error: 'Unknown radio station stream endpoint.' });
       return;
     }
@@ -1715,13 +2407,14 @@ async function startServer() {
       totalModels: engine.models.length,
       totalCyclesCompleted: engine.totalCyclesCompleted,
       convergenceMode: engine.getConvergenceMode(),
-      stations: ALL_GENRES.map((genre) => {
+      stations: engine.getStationIds().map((genre) => {
         const st = engine.stations[genre];
         return {
           id: st.id,
           name: st.name,
           frequency: st.frequency,
           genreLabel: st.genreLabel,
+          isAiFounded: Boolean(st.isAiFounded),
           currentPatchTitle: st.currentPatch.title,
           bpm: st.currentPatch.bpm,
           cycleCount: st.cycleCount,

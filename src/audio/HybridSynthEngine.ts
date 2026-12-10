@@ -1,6 +1,13 @@
 import {
   AutomationTarget,
+  LfoDestination,
+  LfoRoutingTargetConfig,
+  MidiCcTarget,
+  MidiDeviceInfo,
+  MidiLiveEvent,
+  MidiStateSnapshot,
   PerformanceFxState,
+  SpatialPanningMode,
   SpatialSoundscapeConfig,
   StationGenre,
   StemKey,
@@ -9,8 +16,80 @@ import {
   SynthPatch,
 } from '../types/radio';
 import { normToParamValue } from './automationConfig';
+import {
+  computeSyncedLfoHz,
+  resolvePatchLfoMatrix,
+  resolvePatchWavetableIndex,
+  sampleLfoWaveform,
+} from './lfoMatrixConfig';
 import { computeStemSpatialCoords, resolvePatchSpatial } from './spatialConfig';
 import { encodeStereoWavBlob } from './wavEncoder';
+
+const NOTE_NAMES_MIDI = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+function formatMidiNoteName(midi: number): string {
+  const n = NOTE_NAMES_MIDI[((midi % 12) + 12) % 12];
+  const oct = Math.floor(midi / 12) - 1;
+  return `${n}${oct}`;
+}
+
+function buildWavetableBank(ctx: AudioContext): PeriodicWave[] {
+  const numHarmonics = 32;
+  const frames: PeriodicWave[] = [];
+
+  for (let f = 0; f < 8; f++) {
+    const real = new Float32Array(numHarmonics);
+    const imag = new Float32Array(numHarmonics);
+    for (let k = 1; k < numHarmonics; k++) {
+      if (f === 0) {
+        // Pure Sine
+        imag[k] = k === 1 ? 1 : 0;
+      } else if (f === 1) {
+        // Warm Sub (odd 1..3)
+        imag[k] = k === 1 ? 1 : k === 3 ? 0.28 : k === 5 ? 0.08 : 0;
+      } else if (f === 2) {
+        // Formant Choir
+        const formant = Math.exp(-Math.pow((k - 6) / 3.2, 2)) + 0.55 * Math.exp(-Math.pow((k - 13) / 2.8, 2));
+        imag[k] = (1 / Math.pow(k, 0.72)) * (0.35 + formant);
+      } else if (f === 3) {
+        // Reese Saw
+        imag[k] = 1 / k;
+      } else if (f === 4) {
+        // Hollow PWM
+        imag[k] = k % 2 === 1 ? 1 / k : 0.14 / k;
+      } else if (f === 5) {
+        // Metallic Bell
+        imag[k] = k === 1 ? 0.9 : k % 3 === 0 || k % 5 === 0 ? 0.55 / Math.sqrt(k) : 0.05 / k;
+      } else if (f === 6) {
+        // Acid Resonant
+        const resPeak = Math.exp(-Math.pow((k - 9) / 2.4, 2));
+        imag[k] = 0.65 / k + resPeak * 0.75;
+      } else {
+        // Hyper Super
+        imag[k] = 1 / Math.pow(k, 0.62);
+        real[k] = (k % 2 === 0 ? 0.22 : -0.14) / Math.pow(k, 0.75);
+      }
+    }
+    frames.push(ctx.createPeriodicWave(real, imag, { disableNormalization: false }));
+  }
+
+  return frames;
+}
+
+interface ActiveMidiVoice {
+  note: number;
+  channel: number;
+  baseFreq: number;
+  oscA: OscillatorNode;
+  oscB: OscillatorNode;
+  subOsc: OscillatorNode;
+  gainA: GainNode;
+  gainB: GainNode;
+  filter: BiquadFilterNode;
+  panner: StereoPannerNode;
+  amp: GainNode;
+  lfos: OscillatorNode[];
+  sustained: boolean;
+}
 
 function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -76,6 +155,9 @@ interface DeckState {
   padPanner: PannerNode | null;
   ambientSource: AudioBufferSourceNode | null;
   ambientGain: GainNode | null;
+  ambientFilter: BiquadFilterNode | null;
+  ambientLfo: OscillatorNode | null;
+  ambientLfoGain: GainNode | null;
   genre: StationGenre;
   patch: SynthPatch | null;
   active: boolean;
@@ -101,6 +183,7 @@ const DEFAULT_PERF_FX: PerformanceFxState = {
   stereoWidth: 1.15,
   arpMode: 'off',
   arpOctaves: 1,
+  granularMix: 0.58,
 };
 
 export class HybridSynthEngine {
@@ -139,6 +222,7 @@ export class HybridSynthEngine {
     pad: { ...DEFAULT_STEM_MIXER.pad },
   };
   private perfFx: PerformanceFxState = { ...DEFAULT_PERF_FX };
+  private panningMode: SpatialPanningMode = 'HRTF';
   private spatialOverride: Partial<Record<StemKey, StemSpatialConfig>> | null = null;
   private lastPannerCoords: Record<StemKey, { x: number; y: number; z: number }> = {
     drums: { x: 0, y: -0.08, z: -0.35 },
@@ -162,6 +246,9 @@ export class HybridSynthEngine {
       padPanner: null,
       ambientSource: null,
       ambientGain: null,
+      ambientFilter: null,
+      ambientLfo: null,
+      ambientLfoGain: null,
       genre: 'witchhouse',
       patch: null,
       active: false,
@@ -184,6 +271,9 @@ export class HybridSynthEngine {
       padPanner: null,
       ambientSource: null,
       ambientGain: null,
+      ambientFilter: null,
+      ambientLfo: null,
+      ambientLfoGain: null,
       genre: 'witchhouse',
       patch: null,
       active: false,
@@ -207,6 +297,30 @@ export class HybridSynthEngine {
     [];
   private isSpeaking = false;
   private masterVolume = 0.9;
+  private wavetableBank: PeriodicWave[] = [];
+  private lfoClockOriginMs = performance.now();
+
+  // Web MIDI API State & Polyphonic Live Voice Pool
+  private midiAccess: MIDIAccess | null = null;
+  private midiPermission: MidiStateSnapshot['permissionState'] = 'idle';
+  private midiError: string | null = null;
+  private midiSelectedInputId = 'all';
+  private midiChannelFilter = 0; // 0 = all
+  private midiSustainDown = false;
+  private midiPitchBendSemitones = 0;
+  private midiCcMappings: Record<number, MidiCcTarget> = {
+    1: 'lfoDepth',
+    10: 'stereoPan',
+    70: 'wavetableIndex',
+    71: 'filterResonance',
+    74: 'filterCutoff',
+    76: 'drive',
+  };
+  private midiLearningTarget: MidiCcTarget | null = null;
+  private midiRecentEvents: MidiLiveEvent[] = [];
+  private activeMidiVoices = new Map<number, ActiveMidiVoice>();
+  private midiListeners = new Set<(snap: MidiStateSnapshot) => void>();
+  private midiModListeners = new Set<(target: MidiCcTarget, normVal: number) => void>();
 
   public ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -225,7 +339,7 @@ export class HybridSynthEngine {
 
   private createSpatialPanner(ctx: AudioContext): PannerNode {
     const panner = ctx.createPanner();
-    panner.panningModel = 'HRTF';
+    panner.panningModel = this.panningMode;
     panner.distanceModel = 'inverse';
     panner.refDistance = 1.0;
     panner.maxDistance = 18;
@@ -234,6 +348,27 @@ export class HybridSynthEngine {
     panner.coneOuterAngle = 360;
     panner.coneOuterGain = 1;
     return panner;
+  }
+
+  public getPanningModel(): SpatialPanningMode {
+    return this.panningMode;
+  }
+
+  public setPanningModel(mode: SpatialPanningMode) {
+    this.panningMode = mode;
+    (['A', 'B'] as const).forEach((deckKey) => {
+      const deck = this.decks[deckKey];
+      [
+        deck.drumsPanner,
+        deck.bassPanner,
+        deck.leadPanner,
+        deck.padPanner,
+      ].forEach((panner) => {
+        if (panner) {
+          panner.panningModel = mode;
+        }
+      });
+    });
   }
 
   private configureAudioListener(ctx: AudioContext) {
@@ -438,6 +573,7 @@ export class HybridSynthEngine {
     this.masterGain.connect(this.analyser);
     this.analyser.connect(ctx.destination);
     this.analyser.connect(this.streamDest);
+    this.wavetableBank = buildWavetableBank(ctx);
 
     this.applyStemMixerToGraph();
     this.applyPerfFxToGraph();
@@ -814,8 +950,16 @@ export class HybridSynthEngine {
     this.applyGlobalFx(patch, 0.08);
     this.applyDeckSpatialInstant(active, patch, active.currentStep);
     if (active.ambientGain) {
+      const textureScale = Math.max(0.25, this.perfFx.granularMix ?? 0.58);
       active.ambientGain.gain.setTargetAtTime(
-        patch.noiseLevel * 0.045,
+        Math.max(0.012, patch.noiseLevel * 0.055) * textureScale,
+        this.ctx.currentTime,
+        0.2
+      );
+    }
+    if (active.ambientLfo) {
+      active.ambientLfo.frequency.setTargetAtTime(
+        Math.max(0.25, (patch.bpm / 60) * 0.5),
         this.ctx.currentTime,
         0.2
       );
@@ -959,25 +1103,52 @@ export class HybridSynthEngine {
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.value = 1800;
-    filter.Q.value = 0.7;
+    filter.frequency.value = 1450;
+    filter.Q.value = 0.85;
+
+    const bpm = deck.patch?.bpm ?? this.patch?.bpm ?? 110;
+    const tapeLfo = this.ctx.createOscillator();
+    tapeLfo.type = 'sine';
+    tapeLfo.frequency.value = Math.max(0.25, (bpm / 60) * 0.5);
+
+    const tapeLfoGain = this.ctx.createGain();
+    tapeLfoGain.gain.value = 460;
+    tapeLfo.connect(tapeLfoGain);
+    tapeLfoGain.connect(filter.frequency);
 
     const gain = this.ctx.createGain();
     const now = this.ctx.currentTime;
-    const target = noiseLevel * 0.045;
+    const textureScale = Math.max(0.25, this.perfFx.granularMix ?? 0.58);
+    const target = Math.max(0.012, noiseLevel * 0.055) * textureScale;
     gain.gain.setValueAtTime(0.0001, now);
     gain.gain.linearRampToValueAtTime(target, now + fadeInSec);
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(deck.gainNode);
+    gain.connect(deck.padBus ?? deck.gainNode);
     src.start();
+    tapeLfo.start();
 
     deck.ambientSource = src;
     deck.ambientGain = gain;
+    deck.ambientFilter = filter;
+    deck.ambientLfo = tapeLfo;
+    deck.ambientLfoGain = tapeLfoGain;
   }
 
   private stopDeckAmbient(deck: DeckState) {
+    if (deck.ambientLfo) {
+      try {
+        deck.ambientLfo.stop();
+        deck.ambientLfo.disconnect();
+        deck.ambientLfoGain?.disconnect();
+      } catch {
+        // Ignore already stopped
+      }
+      deck.ambientLfo = null;
+      deck.ambientLfoGain = null;
+      deck.ambientFilter = null;
+    }
     if (deck.ambientSource) {
       try {
         deck.ambientSource.stop();
@@ -1290,6 +1461,20 @@ export class HybridSynthEngine {
         stepDur
       );
     }
+
+    // Key- and BPM-locked Granular Shimmer Grains on every beat
+    const granularAmt = this.perfFx.granularMix ?? 0.58;
+    if (step % 4 === 0 && granularAmt > 0.02) {
+      this.triggerGranularCloud(
+        time,
+        activeChord,
+        stepDur * 4.2,
+        effectivePatch,
+        padBus,
+        step64,
+        granularAmt
+      );
+    }
   }
 
   private triggerKick(
@@ -1499,16 +1684,43 @@ export class HybridSynthEngine {
     stepDur = 0.125
   ) {
     if (!this.ctx) return;
-    // 3-oscillator stereo supersaw/hybrid lead stack
-    const oscCenter = this.ctx.createOscillator();
-    const oscLeft = this.ctx.createOscillator();
-    const oscRight = this.ctx.createOscillator();
+    const ctx = this.ctx;
+    const lfoMatrix = resolvePatchLfoMatrix(patch, this.genre);
+    const wtPos = resolvePatchWavetableIndex(patch, this.genre);
 
-    oscCenter.type = patch.osc1Wave;
-    oscLeft.type = patch.osc2Wave;
-    oscRight.type = patch.osc2Wave;
+    // 3-oscillator wavetable-morphing stereo lead stack
+    const oscCenterA = ctx.createOscillator();
+    const oscCenterB = ctx.createOscillator();
+    const oscLeft = ctx.createOscillator();
+    const oscRight = ctx.createOscillator();
 
-    oscCenter.frequency.setValueAtTime(freq, time);
+    const wtCount = this.wavetableBank.length;
+    const wtGainA = ctx.createGain();
+    const wtGainB = ctx.createGain();
+    let blend = 0;
+
+    if (wtCount >= 2) {
+      const scaled = wtPos * (wtCount - 1);
+      const idxA = Math.min(wtCount - 2, Math.floor(scaled));
+      const idxB = idxA + 1;
+      blend = scaled - idxA;
+      oscCenterA.setPeriodicWave(this.wavetableBank[idxA]);
+      oscCenterB.setPeriodicWave(this.wavetableBank[idxB]);
+      oscLeft.setPeriodicWave(this.wavetableBank[idxA]);
+      oscRight.setPeriodicWave(this.wavetableBank[idxB]);
+    } else {
+      oscCenterA.type = patch.osc1Wave;
+      oscCenterB.type = patch.osc2Wave;
+      oscLeft.type = patch.osc2Wave;
+      oscRight.type = patch.osc2Wave;
+      blend = 0.5;
+    }
+
+    wtGainA.gain.setValueAtTime(1 - blend, time);
+    wtGainB.gain.setValueAtTime(blend, time);
+
+    oscCenterA.frequency.setValueAtTime(freq, time);
+    oscCenterB.frequency.setValueAtTime(freq, time);
     oscLeft.frequency.setValueAtTime(freq, time);
     oscRight.frequency.setValueAtTime(freq, time);
 
@@ -1516,12 +1728,15 @@ export class HybridSynthEngine {
     oscLeft.detune.setValueAtTime(-spread, time);
     oscRight.detune.setValueAtTime(spread, time);
 
-    const panL = this.ctx.createStereoPanner();
+    const panL = ctx.createStereoPanner();
     panL.pan.setValueAtTime(-0.42, time);
-    const panR = this.ctx.createStereoPanner();
+    const panR = ctx.createStereoPanner();
     panR.pan.setValueAtTime(0.42, time);
 
-    const filter = this.ctx.createBiquadFilter();
+    const voicePan = ctx.createStereoPanner();
+    voicePan.pan.setValueAtTime(0, time);
+
+    const filter = ctx.createBiquadFilter();
     filter.type = patch.filterType;
     const baseCut = Math.min(7200, Math.max(220, patch.filterCutoff * cutoffMul));
     filter.frequency.setValueAtTime(Math.min(8200, baseCut * 1.45), time);
@@ -1549,15 +1764,70 @@ export class HybridSynthEngine {
       filter.Q.linearRampToValueAtTime(nextQ, time + stepDur);
     }
 
-    // LFO modulation
-    const lfo = this.ctx.createOscillator();
-    lfo.frequency.setValueAtTime(patch.lfoRate, time);
-    const lfoGain = this.ctx.createGain();
-    lfoGain.gain.setValueAtTime(patch.lfoDepth * 0.45, time);
-    lfo.connect(lfoGain);
-    lfoGain.connect(filter.frequency);
+    // Dedicated LFO Routing Matrix (Cutoff, Resonance, Stereo Pan, Wavetable Index)
+    const spawnedLfos: OscillatorNode[] = [];
+    const spawnMatrixLfo = (slot: LfoRoutingTargetConfig) => {
+      const osc = ctx.createOscillator();
+      osc.type = slot.waveform;
+      osc.frequency.setValueAtTime(computeSyncedLfoHz(slot, patch.bpm), time);
+      spawnedLfos.push(osc);
+      return osc;
+    };
 
-    const amp = this.ctx.createGain();
+    // Legacy cutoff LFO + Matrix Cutoff LFO
+    const cutoffSlot = lfoMatrix.filterCutoff;
+    if (cutoffSlot.enabled && Math.abs(cutoffSlot.amount) > 0.01) {
+      const lfo = spawnMatrixLfo(cutoffSlot);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(
+        cutoffSlot.amount * Math.max(320, patch.lfoDepth * 1.35),
+        time
+      );
+      lfo.connect(g);
+      g.connect(filter.frequency);
+    } else if (patch.lfoDepth > 5) {
+      const lfo = ctx.createOscillator();
+      lfo.frequency.setValueAtTime(patch.lfoRate, time);
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.setValueAtTime(patch.lfoDepth * 0.45, time);
+      lfo.connect(lfoGain);
+      lfoGain.connect(filter.frequency);
+      spawnedLfos.push(lfo);
+    }
+
+    const resSlot = lfoMatrix.filterResonance;
+    if (resSlot.enabled && Math.abs(resSlot.amount) > 0.01) {
+      const lfo = spawnMatrixLfo(resSlot);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(resSlot.amount * 4.2, time);
+      lfo.connect(g);
+      g.connect(filter.Q);
+    }
+
+    const panSlot = lfoMatrix.stereoPan;
+    if (panSlot.enabled && Math.abs(panSlot.amount) > 0.01) {
+      const lfo = spawnMatrixLfo(panSlot);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(panSlot.amount * 0.85, time);
+      lfo.connect(g);
+      g.connect(voicePan.pan);
+    }
+
+    const wtSlot = lfoMatrix.wavetableIndex;
+    if (wtSlot.enabled && Math.abs(wtSlot.amount) > 0.01) {
+      const lfo = spawnMatrixLfo(wtSlot);
+      const gNeg = ctx.createGain();
+      const gPos = ctx.createGain();
+      const swing = wtSlot.amount * 0.45;
+      gNeg.gain.setValueAtTime(-swing, time);
+      gPos.gain.setValueAtTime(swing, time);
+      lfo.connect(gNeg);
+      lfo.connect(gPos);
+      gNeg.connect(wtGainA.gain);
+      gPos.connect(wtGainB.gain);
+    }
+
+    const amp = ctx.createGain();
     const atk = Math.min(0.15, patch.attack);
     const rel = Math.min(0.85, patch.release);
     amp.gain.setValueAtTime(0.001, time);
@@ -1568,24 +1838,30 @@ export class HybridSynthEngine {
     );
     amp.gain.exponentialRampToValueAtTime(0.001, time + dur + rel * 0.42);
 
-    oscCenter.connect(filter);
+    oscCenterA.connect(wtGainA);
+    oscCenterB.connect(wtGainB);
+    wtGainA.connect(filter);
+    wtGainB.connect(filter);
     oscLeft.connect(panL);
     panL.connect(filter);
     oscRight.connect(panR);
     panR.connect(filter);
 
-    filter.connect(amp);
+    filter.connect(voicePan);
+    voicePan.connect(amp);
     amp.connect(targetBus);
 
     const stopAt = time + dur + rel * 0.48;
-    oscCenter.start(time);
+    oscCenterA.start(time);
+    oscCenterB.start(time);
     oscLeft.start(time);
     oscRight.start(time);
-    lfo.start(time);
-    oscCenter.stop(stopAt);
+    spawnedLfos.forEach((l) => l.start(time));
+    oscCenterA.stop(stopAt);
+    oscCenterB.stop(stopAt);
     oscLeft.stop(stopAt);
     oscRight.stop(stopAt);
-    lfo.stop(stopAt);
+    spawnedLfos.forEach((l) => l.stop(stopAt));
   }
 
   private triggerPadChord(
@@ -1677,6 +1953,61 @@ export class HybridSynthEngine {
       oscA.stop(time + dur + 0.05);
       oscB.stop(time + dur + 0.05);
     });
+  }
+
+  private triggerGranularCloud(
+    time: number,
+    degrees: number[],
+    grainWindowSec: number,
+    patch: SynthPatch,
+    targetBus: GainNode,
+    step64: number,
+    granularMix: number
+  ) {
+    if (!this.ctx || degrees.length === 0) return;
+
+    const grainCount = 2;
+    for (let g = 0; g < grainCount; g++) {
+      const degIdx = (step64 + g * 2) % degrees.length;
+      const deg = degrees[degIdx] ?? 0;
+      const octaveBoost = g === 0 ? 2 : 3;
+      const midi = degreeToMidi(patch.rootMidi, patch.scaleIntervals, deg, octaveBoost);
+      const grainHz = midiToFreq(midi);
+
+      const offsetSec = g * Math.min(0.18, grainWindowSec * 0.28);
+      const grainStart = time + offsetSec;
+      const grainDur = Math.max(0.22, Math.min(1.1, grainWindowSec * (0.55 + g * 0.2)));
+
+      const osc = this.ctx.createOscillator();
+      osc.type = g % 2 === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(grainHz, grainStart);
+      // Micro tape-pitch drift across grain envelope
+      osc.detune.setValueAtTime((g === 0 ? -1 : 1) * (6 + patch.detuneCents * 0.25), grainStart);
+      osc.detune.linearRampToValueAtTime((g === 0 ? 1 : -1) * 4, grainStart + grainDur);
+
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(Math.min(4600, Math.max(650, patch.filterCutoff * 1.35)), grainStart);
+      lp.Q.value = 1.4;
+
+      const panner = this.ctx.createStereoPanner();
+      const panVal = (((step64 + g * 3) % 5) - 2) * 0.34;
+      panner.pan.setValueAtTime(panVal, grainStart);
+
+      const env = this.ctx.createGain();
+      const peakGain = 0.042 * Math.max(0, Math.min(1.2, granularMix));
+      env.gain.setValueAtTime(0.0001, grainStart);
+      env.gain.linearRampToValueAtTime(peakGain, grainStart + grainDur * 0.48);
+      env.gain.exponentialRampToValueAtTime(0.0001, grainStart + grainDur);
+
+      osc.connect(lp);
+      lp.connect(panner);
+      panner.connect(env);
+      env.connect(targetBus);
+
+      osc.start(grainStart);
+      osc.stop(grainStart + grainDur + 0.03);
+    }
   }
 
   public enqueueVoiceWav(
@@ -1854,6 +2185,501 @@ export class HybridSynthEngine {
     const rawSec = (this.ctx.outputLatency ?? 0) + (this.ctx.baseLatency ?? 0);
     if (!Number.isFinite(rawSec) || rawSec <= 0) return null;
     return Number((rawSec * 1000).toFixed(1));
+  }
+
+  public getLiveLfoValues(
+    patch: SynthPatch | null,
+    genre: StationGenre
+  ): Record<LfoDestination, number> {
+    const matrix = resolvePatchLfoMatrix(patch, genre);
+    const elapsedSec = (performance.now() - this.lfoClockOriginMs) / 1000;
+    const bpm = patch?.bpm ?? 110;
+    const evalSlot = (dest: LfoDestination) => {
+      const slot = matrix[dest];
+      if (!slot.enabled) return 0;
+      const hz = computeSyncedLfoHz(slot, bpm);
+      return Number(
+        (sampleLfoWaveform(slot.waveform, elapsedSec * hz) * slot.amount).toFixed(3)
+      );
+    };
+    return {
+      filterCutoff: evalSlot('filterCutoff'),
+      filterResonance: evalSlot('filterResonance'),
+      stereoPan: evalSlot('stereoPan'),
+      wavetableIndex: evalSlot('wavetableIndex'),
+    };
+  }
+
+  // ==================== WEB MIDI API ENGINE ====================
+
+  public getMidiSnapshot(): MidiStateSnapshot {
+    const supported =
+      typeof navigator !== 'undefined' &&
+      typeof navigator.requestMIDIAccess === 'function';
+    const inputs: MidiDeviceInfo[] = [];
+    if (this.midiAccess) {
+      this.midiAccess.inputs.forEach((input) => {
+        inputs.push({
+          id: input.id,
+          name: input.name || 'MIDI Input',
+          manufacturer: input.manufacturer || 'Generic Hardware',
+          state: input.state === 'connected' ? 'connected' : 'disconnected',
+          connection:
+            input.connection === 'open'
+              ? 'open'
+              : input.connection === 'pending'
+                ? 'pending'
+                : 'closed',
+        });
+      });
+    }
+    return {
+      supported,
+      permissionState: supported ? this.midiPermission : 'unsupported',
+      error: this.midiError,
+      inputs,
+      selectedInputId: this.midiSelectedInputId,
+      channelFilter: this.midiChannelFilter,
+      activeNotes: Array.from(this.activeMidiVoices.keys()).sort((a, b) => a - b),
+      sustainDown: this.midiSustainDown,
+      pitchBendSemitones: Number(this.midiPitchBendSemitones.toFixed(2)),
+      ccMappings: { ...this.midiCcMappings },
+      learningTarget: this.midiLearningTarget,
+      recentEvents: this.midiRecentEvents.slice(0, 12),
+    };
+  }
+
+  public subscribeMidi(cb: (snap: MidiStateSnapshot) => void): () => void {
+    this.midiListeners.add(cb);
+    cb(this.getMidiSnapshot());
+    return () => this.midiListeners.delete(cb);
+  }
+
+  public subscribeMidiModulation(
+    cb: (target: MidiCcTarget, normVal: number) => void
+  ): () => void {
+    this.midiModListeners.add(cb);
+    return () => this.midiModListeners.delete(cb);
+  }
+
+  private emitMidiState() {
+    const snap = this.getMidiSnapshot();
+    this.midiListeners.forEach((cb) => cb(snap));
+  }
+
+  private pushMidiEvent(evt: Omit<MidiLiveEvent, 'id' | 'timestamp'>) {
+    this.midiRecentEvents.unshift({
+      ...evt,
+      id: `midi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: Date.now(),
+    });
+    if (this.midiRecentEvents.length > 16) {
+      this.midiRecentEvents.length = 16;
+    }
+  }
+
+  public async requestMidiAccess(): Promise<MidiStateSnapshot> {
+    if (
+      typeof navigator === 'undefined' ||
+      typeof navigator.requestMIDIAccess !== 'function'
+    ) {
+      this.midiPermission = 'unsupported';
+      this.midiError = 'Web MIDI API is not supported in this browser.';
+      this.emitMidiState();
+      return this.getMidiSnapshot();
+    }
+
+    try {
+      const access = await navigator.requestMIDIAccess({ sysex: false });
+      this.midiAccess = access;
+      this.midiPermission = 'granted';
+      this.midiError = null;
+      this.bindMidiInputs();
+      access.onstatechange = () => {
+        this.bindMidiInputs();
+        this.emitMidiState();
+      };
+      this.emitMidiState();
+    } catch (err) {
+      this.midiPermission = 'denied';
+      this.midiError =
+        err instanceof Error
+          ? err.message
+          : 'MIDI permission denied or hardware unavailable.';
+      this.emitMidiState();
+    }
+    return this.getMidiSnapshot();
+  }
+
+  private bindMidiInputs() {
+    if (!this.midiAccess) return;
+    this.midiAccess.inputs.forEach((input) => {
+      const active =
+        this.midiSelectedInputId === 'all' || input.id === this.midiSelectedInputId;
+      if (active) {
+        input.onmidimessage = (event) => this.handleMidiMessage(event);
+      } else {
+        input.onmidimessage = null;
+      }
+    });
+  }
+
+  public setMidiInput(inputId: string) {
+    this.midiSelectedInputId = inputId || 'all';
+    this.bindMidiInputs();
+    this.emitMidiState();
+  }
+
+  public setMidiChannelFilter(channel: number) {
+    this.midiChannelFilter = Math.min(16, Math.max(0, Math.round(channel)));
+    this.emitMidiState();
+  }
+
+  public setMidiLearnTarget(target: MidiCcTarget | null) {
+    this.midiLearningTarget = target;
+    this.emitMidiState();
+  }
+
+  public setMidiCcMapping(ccNumber: number, target: MidiCcTarget) {
+    const cleanCc = Math.min(127, Math.max(0, Math.round(ccNumber)));
+    this.midiCcMappings[cleanCc] = target;
+    this.emitMidiState();
+  }
+
+  private handleMidiMessage(event: MIDIMessageEvent) {
+    const data = event.data;
+    if (!data || data.length < 2) return;
+    const status = data[0];
+    const msgType = status & 0xf0;
+    const channel = (status & 0x0f) + 1;
+    if (this.midiChannelFilter > 0 && channel !== this.midiChannelFilter) {
+      return;
+    }
+
+    const d1 = data[1] ?? 0;
+    const d2 = data[2] ?? 0;
+
+    if (msgType === 0x90 && d2 > 0) {
+      const vel = Math.min(1, Math.max(0.08, d2 / 127));
+      this.pushMidiEvent({
+        kind: 'note_on',
+        channel,
+        noteOrCc: d1,
+        value: d2,
+        label: `Note On ${formatMidiNoteName(d1)} (vel ${d2})`,
+      });
+      this.triggerMidiNoteOn(d1, vel, channel);
+      return;
+    }
+
+    if (msgType === 0x80 || (msgType === 0x90 && d2 === 0)) {
+      this.pushMidiEvent({
+        kind: 'note_off',
+        channel,
+        noteOrCc: d1,
+        value: d2,
+        label: `Note Off ${formatMidiNoteName(d1)}`,
+      });
+      this.triggerMidiNoteOff(d1);
+      return;
+    }
+
+    if (msgType === 0xb0) {
+      // Control Change
+      if (d1 === 64) {
+        const down = d2 >= 64;
+        this.midiSustainDown = down;
+        this.pushMidiEvent({
+          kind: 'cc',
+          channel,
+          noteOrCc: d1,
+          value: d2,
+          label: `CC64 Sustain ${down ? 'ON' : 'OFF'}`,
+        });
+        if (!down) {
+          this.releaseSustainedMidiVoices();
+        }
+        this.emitMidiState();
+        return;
+      }
+
+      if (d1 === 120 || d1 === 123) {
+        this.panicMidi();
+        return;
+      }
+
+      if (this.midiLearningTarget) {
+        this.midiCcMappings[d1] = this.midiLearningTarget;
+        this.midiLearningTarget = null;
+      }
+
+      const target = this.midiCcMappings[d1];
+      const norm = d2 / 127;
+      this.pushMidiEvent({
+        kind: 'cc',
+        channel,
+        noteOrCc: d1,
+        value: d2,
+        label: target ? `CC${d1} -> ${target} (${Math.round(norm * 100)}%)` : `CC${d1} = ${d2}`,
+      });
+
+      if (target) {
+        this.applyLiveMidiCcToVoices(target, norm);
+        this.midiModListeners.forEach((cb) => cb(target, norm));
+      }
+      this.emitMidiState();
+      return;
+    }
+
+    if (msgType === 0xe0) {
+      // 14-bit Pitch Bend (-2..+2 semitones)
+      const raw14 = (d2 << 7) | d1;
+      const norm = (raw14 - 8192) / 8192;
+      this.midiPitchBendSemitones = norm * 2;
+      if (this.ctx) {
+        const cents = this.midiPitchBendSemitones * 100;
+        const now = this.ctx.currentTime;
+        this.activeMidiVoices.forEach((v) => {
+          v.oscA.detune.setTargetAtTime(cents, now, 0.01);
+          v.oscB.detune.setTargetAtTime(cents + (this.patch?.detuneCents ?? 12), now, 0.01);
+          v.subOsc.detune.setTargetAtTime(cents, now, 0.01);
+        });
+      }
+      this.pushMidiEvent({
+        kind: 'pitch_bend',
+        channel,
+        noteOrCc: raw14,
+        value: d2,
+        label: `Pitch Bend ${this.midiPitchBendSemitones >= 0 ? '+' : ''}${this.midiPitchBendSemitones.toFixed(2)} st`,
+      });
+      this.emitMidiState();
+    }
+  }
+
+  private applyLiveMidiCcToVoices(target: MidiCcTarget, normVal: number) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (target === 'filterCutoff') {
+      const hz = 240 + Math.pow(normVal, 1.8) * 6260;
+      this.activeMidiVoices.forEach((v) => {
+        v.filter.frequency.setTargetAtTime(hz, now, 0.02);
+      });
+    } else if (target === 'filterResonance') {
+      const q = 0.5 + normVal * 11.5;
+      this.activeMidiVoices.forEach((v) => {
+        v.filter.Q.setTargetAtTime(q, now, 0.02);
+      });
+    } else if (target === 'stereoPan') {
+      const pan = normVal * 2 - 1;
+      this.activeMidiVoices.forEach((v) => {
+        v.panner.pan.setTargetAtTime(pan, now, 0.02);
+      });
+    } else if (target === 'wavetableIndex') {
+      this.activeMidiVoices.forEach((v) => {
+        v.gainA.gain.setTargetAtTime(1 - normVal, now, 0.02);
+        v.gainB.gain.setTargetAtTime(normVal, now, 0.02);
+      });
+    }
+  }
+
+  public triggerMidiNoteOn(midiNote: number, velocity = 0.85, channel = 1) {
+    const ctx = this.ensureContext();
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+
+    // Retrigger cleanly if note already sounding
+    if (this.activeMidiVoices.has(midiNote)) {
+      this.stopMidiVoiceImmediate(midiNote);
+    }
+
+    const patch = this.patch;
+    const now = ctx.currentTime;
+    const freq = midiToFreq(midiNote);
+    const wtPos = resolvePatchWavetableIndex(patch, this.genre);
+    const lfoMatrix = resolvePatchLfoMatrix(patch, this.genre);
+
+    const oscA = ctx.createOscillator();
+    const oscB = ctx.createOscillator();
+    const subOsc = ctx.createOscillator();
+
+    const gainA = ctx.createGain();
+    const gainB = ctx.createGain();
+    let blend = 0.5;
+    if (this.wavetableBank.length >= 2) {
+      const scaled = wtPos * (this.wavetableBank.length - 1);
+      const idxA = Math.min(this.wavetableBank.length - 2, Math.floor(scaled));
+      const idxB = idxA + 1;
+      blend = scaled - idxA;
+      oscA.setPeriodicWave(this.wavetableBank[idxA]);
+      oscB.setPeriodicWave(this.wavetableBank[idxB]);
+    } else {
+      oscA.type = patch?.osc1Wave ?? 'sawtooth';
+      oscB.type = patch?.osc2Wave ?? 'triangle';
+    }
+    subOsc.type = 'sine';
+
+    gainA.gain.setValueAtTime(1 - blend, now);
+    gainB.gain.setValueAtTime(blend, now);
+
+    const detune = patch?.detuneCents ?? 14;
+    const bendCents = this.midiPitchBendSemitones * 100;
+    oscA.frequency.setValueAtTime(freq, now);
+    oscB.frequency.setValueAtTime(freq, now);
+    subOsc.frequency.setValueAtTime(freq * 0.5, now);
+    oscA.detune.setValueAtTime(bendCents - detune * 0.35, now);
+    oscB.detune.setValueAtTime(bendCents + detune * 0.65, now);
+    subOsc.detune.setValueAtTime(bendCents, now);
+
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime((patch?.subLevel ?? 0.5) * 0.35, now);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = patch?.filterType ?? 'lowpass';
+    filter.frequency.setValueAtTime(patch?.filterCutoff ?? 1600, now);
+    filter.Q.setValueAtTime(patch?.filterResonance ?? 2.4, now);
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.setValueAtTime(0, now);
+
+    // Attach LFO Routing Matrix onto live MIDI voice
+    const lfos: OscillatorNode[] = [];
+    const bpm = patch?.bpm ?? 110;
+    const attachLfo = (
+      slot: LfoRoutingTargetConfig,
+      scale: number,
+      param: AudioParam
+    ) => {
+      if (!slot.enabled || Math.abs(slot.amount) < 0.01) return;
+      const osc = ctx.createOscillator();
+      osc.type = slot.waveform;
+      osc.frequency.setValueAtTime(computeSyncedLfoHz(slot, bpm), now);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(slot.amount * scale, now);
+      osc.connect(g);
+      g.connect(param);
+      osc.start(now);
+      lfos.push(osc);
+    };
+
+    attachLfo(
+      lfoMatrix.filterCutoff,
+      Math.max(350, (patch?.lfoDepth ?? 450) * 1.35),
+      filter.frequency
+    );
+    attachLfo(lfoMatrix.filterResonance, 4.0, filter.Q);
+    attachLfo(lfoMatrix.stereoPan, 0.85, panner.pan);
+    if (lfoMatrix.wavetableIndex.enabled && Math.abs(lfoMatrix.wavetableIndex.amount) > 0.01) {
+      const osc = ctx.createOscillator();
+      osc.type = lfoMatrix.wavetableIndex.waveform;
+      osc.frequency.setValueAtTime(computeSyncedLfoHz(lfoMatrix.wavetableIndex, bpm), now);
+      const gA = ctx.createGain();
+      const gB = ctx.createGain();
+      const swing = lfoMatrix.wavetableIndex.amount * 0.45;
+      gA.gain.setValueAtTime(-swing, now);
+      gB.gain.setValueAtTime(swing, now);
+      osc.connect(gA);
+      osc.connect(gB);
+      gA.connect(gainA.gain);
+      gB.connect(gainB.gain);
+      osc.start(now);
+      lfos.push(osc);
+    }
+
+    const amp = ctx.createGain();
+    const atk = Math.max(0.004, Math.min(0.25, patch?.attack ?? 0.015));
+    const dec = Math.max(0.04, patch?.decay ?? 0.28);
+    const sus = Math.max(0.12, patch?.sustain ?? 0.65);
+    const peak = 0.28 * Math.min(1, Math.max(0.1, velocity));
+    amp.gain.setValueAtTime(0.0001, now);
+    amp.gain.linearRampToValueAtTime(peak, now + atk);
+    amp.gain.exponentialRampToValueAtTime(Math.max(0.02, peak * sus), now + atk + dec);
+
+    oscA.connect(gainA);
+    oscB.connect(gainB);
+    gainA.connect(filter);
+    gainB.connect(filter);
+    subOsc.connect(subGain);
+    subGain.connect(filter);
+    filter.connect(panner);
+    panner.connect(amp);
+
+    const activeDeck = this.decks[this.activeDeck];
+    const dest = activeDeck.leadBus ?? this.musicBus;
+    if (dest) {
+      amp.connect(dest);
+    }
+
+    oscA.start(now);
+    oscB.start(now);
+    subOsc.start(now);
+
+    this.activeMidiVoices.set(midiNote, {
+      note: midiNote,
+      channel,
+      baseFreq: freq,
+      oscA,
+      oscB,
+      subOsc,
+      gainA,
+      gainB,
+      filter,
+      panner,
+      amp,
+      lfos,
+      sustained: false,
+    });
+    this.emitMidiState();
+  }
+
+  public triggerMidiNoteOff(midiNote: number) {
+    const voice = this.activeMidiVoices.get(midiNote);
+    if (!voice) return;
+    if (this.midiSustainDown) {
+      voice.sustained = true;
+      return;
+    }
+    this.stopMidiVoiceImmediate(midiNote);
+    this.emitMidiState();
+  }
+
+  private releaseSustainedMidiVoices() {
+    const toStop: number[] = [];
+    this.activeMidiVoices.forEach((v, note) => {
+      if (v.sustained) toStop.push(note);
+    });
+    toStop.forEach((n) => this.stopMidiVoiceImmediate(n));
+  }
+
+  private stopMidiVoiceImmediate(midiNote: number) {
+    const voice = this.activeMidiVoices.get(midiNote);
+    if (!voice) return;
+    this.activeMidiVoices.delete(midiNote);
+
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const rel = Math.max(0.06, Math.min(1.4, this.patch?.release ?? 0.35));
+    try {
+      voice.amp.gain.cancelScheduledValues(now);
+      voice.amp.gain.setValueAtTime(Math.max(0.001, voice.amp.gain.value), now);
+      voice.amp.gain.exponentialRampToValueAtTime(0.0001, now + rel);
+      const stopAt = now + rel + 0.04;
+      voice.oscA.stop(stopAt);
+      voice.oscB.stop(stopAt);
+      voice.subOsc.stop(stopAt);
+      voice.lfos.forEach((l) => l.stop(stopAt));
+    } catch {
+      // Ignore already stopped oscillators
+    }
+  }
+
+  public panicMidi() {
+    this.midiSustainDown = false;
+    this.midiPitchBendSemitones = 0;
+    Array.from(this.activeMidiVoices.keys()).forEach((n) =>
+      this.stopMidiVoiceImmediate(n)
+    );
+    this.emitMidiState();
   }
 }
 

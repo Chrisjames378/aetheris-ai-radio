@@ -7,6 +7,7 @@ import {
   resolvePatchSpatial,
 } from '../audio/spatialConfig';
 import {
+  SpatialPanningMode,
   StationGenre,
   StemKey,
   StemMixerState,
@@ -96,6 +97,9 @@ export function SpatialVectorOverridePanel({
   );
   const [vectors, setVectors] = useState<Record<StemKey, LiveStemVector>>(() =>
     synthEngine.getLivePannerVectors()
+  );
+  const [panningMode, setPanningMode] = useState<SpatialPanningMode>(() =>
+    synthEngine.getPanningModel()
   );
   const [camera, setCamera] = useState<{ yaw: number; pitch: number }>({
     yaw: 0.42,
@@ -475,6 +479,36 @@ export function SpatialVectorOverridePanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div
+            role="group"
+            aria-label="3D spatializer calibration mode"
+            className="flex items-center gap-1 rounded-md border border-white/10 bg-[#0B0D11] p-1"
+          >
+            {(
+              [
+                { id: 'HRTF' as const, label: 'HRTF Phones' },
+                { id: 'equalpower' as const, label: 'Studio Monitors' },
+              ]
+            ).map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => {
+                  setPanningMode(mode.id);
+                  synthEngine.setPanningModel(mode.id);
+                }}
+                aria-pressed={panningMode === mode.id}
+                className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  panningMode === mode.id
+                    ? 'bg-cyan-500/20 text-cyan-200'
+                    : 'text-[#8B949E] hover:text-[#F1F3F5]'
+                }`}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
+
           {overrideCount > 0 && (
             <>
               <button
@@ -522,13 +556,24 @@ export function SpatialVectorOverridePanel({
             <div className="pointer-events-none absolute right-3 top-2.5 text-[10px] font-mono text-[#6E7781]">
               Drag to orbit camera
             </div>
-            <button
-              type="button"
-              onClick={() => setCamera({ yaw: 0.42, pitch: 0.48 })}
-              className="absolute right-2.5 bottom-2.5 rounded border border-white/12 bg-[#0B0D11]/85 px-2.5 py-1 text-[10px] font-mono text-[#9CA3AF] hover:text-[#F1F3F5] backdrop-blur-sm"
-            >
-              Reset View
-            </button>
+            <div className="absolute right-2.5 bottom-2.5 flex items-center gap-1">
+              {(
+                [
+                  { label: 'Iso', yaw: 0.42, pitch: 0.48 },
+                  { label: 'Top', yaw: 0, pitch: 1.24 },
+                  { label: 'Front', yaw: 0, pitch: 0.14 },
+                ]
+              ).map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => setCamera({ yaw: preset.yaw, pitch: preset.pitch })}
+                  className="rounded border border-white/12 bg-[#0B0D11]/85 px-2 py-1 text-[10px] font-mono text-[#9CA3AF] hover:text-[#F1F3F5] backdrop-blur-sm"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8B949E]">
             <span>Origin (0, 0, 0) = Listener Head</span>

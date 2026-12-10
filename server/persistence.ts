@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { PersistedSwarmState } from './swarmSuperintendent.ts';
 import {
   EvolutionLogEntry,
   HybridModel,
@@ -25,6 +26,8 @@ export interface PersistedCollectiveData {
   schedule: ScheduledBroadcastSegment[];
   stationMemory: Record<StationGenre, StationMemory>;
   regionalMood?: Record<WorldRegionId, RegionalMoodBucket>;
+  swarmState?: PersistedSwarmState;
+  lastAutonomousStationFoundAt?: number;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -46,8 +49,10 @@ export function loadPersistedCollective(): PersistedCollectiveData | null {
       return null;
     }
 
-    // Reset transient runtime flags on restart and backfill 3D spatial configs
-    for (const genre of Object.keys(parsed.stations) as StationGenre[]) {
+    const stationIds = Object.keys(parsed.stations) as StationGenre[];
+
+    // Reset transient runtime flags on restart and backfill 3D spatial configs & memory
+    for (const genre of stationIds) {
       const st = parsed.stations[genre];
       st.isSynthesizing = false;
       st.listenerCount = 0;
@@ -59,16 +64,34 @@ export function loadPersistedCollective(): PersistedCollectiveData | null {
         ...m,
         votes: m.votes ?? { up: 0, down: 0 },
       }));
+      if (!parsed.stationMemory[genre]) {
+        parsed.stationMemory[genre] = {
+          preferredTraits: [],
+          avoidedTraits: [],
+          topRatedPatches: [],
+          recentFeedbackNotes: [],
+        };
+      }
     }
 
-    parsed.schedule = (parsed.schedule || []).map((seg) => ({
-      ...seg,
-      status: 'queued',
-    }));
+    parsed.schedule = (parsed.schedule || [])
+      .filter((seg) => Boolean(parsed.stations[seg.stationId]))
+      .map((seg) => ({
+        ...seg,
+        status: 'queued',
+      }));
 
     if (parsed.regionalMood) {
       for (const rId of Object.keys(parsed.regionalMood) as WorldRegionId[]) {
         parsed.regionalMood[rId].activeListeners = 0;
+        if (!parsed.regionalMood[rId].byStation) {
+          parsed.regionalMood[rId].byStation = {};
+        }
+        for (const genre of stationIds) {
+          if (!parsed.regionalMood[rId].byStation[genre]) {
+            parsed.regionalMood[rId].byStation[genre] = { up: 0, down: 0 };
+          }
+        }
       }
     }
 

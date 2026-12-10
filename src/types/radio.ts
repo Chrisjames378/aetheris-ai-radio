@@ -1,11 +1,44 @@
-export type StationGenre =
+export type CoreStationGenre =
   | 'witchhouse'
   | 'wave'
   | 'future_garage'
   | 'progressive_trance';
 
+export type StationGenre = string;
+
+export interface StationGenreSpec {
+  bpmRange: [number, number];
+  swingRange: [number, number];
+  aesthetic: string;
+  rhythmHint: string;
+  accentHex?: string;
+  secondaryHex?: string;
+}
+
 export type OscWaveform = 'sawtooth' | 'square' | 'triangle' | 'sine';
 export type FilterType = 'lowpass' | 'bandpass' | 'highpass';
+export type VisualizerMode =
+  | 'fft'
+  | 'circular_oscilloscope'
+  | 'matrix_waterfall'
+  | 'webgl_3d_spectrum';
+
+export type LfoWaveform = 'sine' | 'triangle' | 'sawtooth' | 'square';
+export type LfoDestination =
+  | 'filterCutoff'
+  | 'filterResonance'
+  | 'stereoPan'
+  | 'wavetableIndex';
+
+export interface LfoRoutingTargetConfig {
+  enabled: boolean;
+  waveform: LfoWaveform;
+  rateHz: number;
+  amount: number; // -1..1 normalized bipolar depth
+  syncToBpm: boolean;
+}
+
+export type LfoRoutingMatrix = Record<LfoDestination, LfoRoutingTargetConfig>;
 
 export type ModelCluster =
   | 'Synthesis'
@@ -46,6 +79,8 @@ export type SpatialMotionMode =
   | 'orbit_ccw'
   | 'pendulum'
   | 'figure_eight';
+
+export type SpatialPanningMode = 'HRTF' | 'equalpower';
 
 export interface StemSpatialConfig {
   x: number;
@@ -88,6 +123,8 @@ export interface SynthPatch {
   steps: SynthStepMatrix;
   automation?: Partial<Record<AutomationTarget, AutomationLane>>;
   spatial?: Partial<Record<StemKey, StemSpatialConfig>>;
+  wavetableIndex?: number; // 0..1 morph position across harmonic wavetable bank
+  lfoMatrix?: Partial<LfoRoutingMatrix>;
 }
 
 export interface HybridModel {
@@ -133,13 +170,105 @@ export interface ModelReasoningToken {
   acousticImpact: string;
 }
 
+export interface DecisionEvaluationInsights {
+  modelUsed: string;
+  genreFitScore: number; // 0..1 normalized calibrated score from gemini-decision-1
+  headroomSafeProb: number; // 0.01..0.99 calibrated yes probability
+  spatialClarityProb?: number; // 0.01..0.99 calibrated 3D HRTF separation probability
+  melodicCohesionScore?: number; // 0..1 normalized calibrated melodic/chord score
+  dynamicContrastProb?: number; // 0.01..0.99 calibrated rhythmic punch & dynamic range probability
+  djMixReadinessScore?: number; // 0..1 normalized calibrated live radio/DJ blend readiness
+  recommendedFocus: string;
+  confidence: number;
+}
+
+export interface InterModelHandoff {
+  fromCluster: ModelCluster;
+  toCluster: ModelCluster;
+  fromModelId: string;
+  toModelId: string;
+  critiqueOrProposal: string;
+  resolution: string;
+  synergyBoost: number;
+}
+
+export interface MultiModelProductionStage {
+  stage: 'Composition & Rhythm' | 'Harmony & Bass' | 'Wavetable & LFO Design' | '3D Spatial & Mastering' | 'AI DJ & Broadcast' | 'Swarm Consensus';
+  leadCluster: ModelCluster;
+  contributingModels: string[];
+  artifactSummary: string;
+  score: number;
+}
+
 export interface EvolutionReasoningInsights {
   modelUsed: string;
+  thinkingLevelUsed?: 'xhigh' | 'high' | 'medium' | 'low' | 'minimal';
   thoughtsTokenCount?: number;
   nativeThoughtTrace?: string;
   patternEmergenceSummary: string;
   memoryInfluence: string;
   modelTokens: ModelReasoningToken[];
+  interModelHandoffs?: InterModelHandoff[];
+  decisionEvaluation?: DecisionEvaluationInsights;
+  semanticMemoryMatches?: string[];
+  multiPassRefined?: boolean;
+  draftGenreFitScore?: number;
+  refinementDeltaSummary?: string;
+  adaptiveFocusApplied?: string;
+  automationLanesSynthesized?: string[];
+  productionStages?: MultiModelProductionStage[];
+  multiModelSynergyGain?: number;
+}
+
+export interface ClusterConsensusVote {
+  cluster: ModelCluster;
+  leadModelId: string;
+  participatingCount: number;
+  averageSynergy: number;
+  agreementScore: number; // 0..1 weighted cluster approval
+  stance: 'approved' | 'refined' | 'dissenting';
+  rationale: string;
+}
+
+export interface SwarmConsensusTelemetry {
+  cycleNumber: number;
+  stationId: StationGenre;
+  interactionId?: string;
+  previousInteractionId?: string;
+  consensusScore: number; // 0..1 global weighted swarm consensus
+  quorumMet: boolean;
+  refinementPasses: number;
+  participatingModelsCount: number;
+  activeClusterVotes: ClusterConsensusVote[];
+  selfImprovementDelta: number;
+  policyAdjustment: string;
+  clusterSynergyBoosts?: Partial<Record<ModelCluster, number>>;
+  adaptiveDirectiveBias?: string;
+  handoffCount?: number;
+  evaluatedAt: number;
+}
+
+export interface SwarmModelStackInfo {
+  orchestration: string;
+  reasoningDepth: string;
+  critic: string;
+  embeddings: string;
+  voice: string;
+}
+
+export interface SwarmArchitectureSummary {
+  totalModels: number;
+  clusterCounts: Record<ModelCluster, number>;
+  clusterAverageSynergy: Record<ModelCluster, number>;
+  averageConsensusScore: number;
+  cumulativeSelfImprovementGain: number;
+  interactionChains: Partial<Record<StationGenre, string>>;
+  recentConsensus: SwarmConsensusTelemetry[];
+  clusterCouplingScores?: { pair: string; score: number }[];
+  adaptiveDirectiveBias?: Partial<Record<StationGenre, string>>;
+  totalRefinementPasses?: number;
+  averageThinkingTokens?: number;
+  modelStack?: SwarmModelStackInfo;
 }
 
 export interface EvolutionLogEntry {
@@ -156,6 +285,7 @@ export interface EvolutionLogEntry {
   votes?: VoteTallies;
   reasoningInsights?: EvolutionReasoningInsights;
   patchSnapshot?: SynthPatch;
+  consensusTelemetry?: SwarmConsensusTelemetry;
 }
 
 export interface RatedPatchSummary {
@@ -199,6 +329,11 @@ export interface StationState {
   trackStartedAt: number;
   cycleCount: number;
   isSynthesizing: boolean;
+  genreSpec?: StationGenreSpec;
+  isAiFounded?: boolean;
+  foundedAt?: number;
+  foundedByModels?: string[];
+  foundingRationale?: string;
 }
 
 export type SegmentType = 'evolution_cycle' | 'harmonic_shift' | 'host_roundtable';
@@ -253,6 +388,7 @@ export interface PerformanceFxState {
   stereoWidth: number;
   arpMode: ArpMode;
   arpOctaves: 1 | 2;
+  granularMix?: number;
 }
 
 export type ReactionKind = 'fire' | 'hypnotic' | 'deep' | 'euphoric' | 'drop';
@@ -267,12 +403,73 @@ export interface ListenerReactionEvent {
 }
 
 export type AutoDjMode = 'mood_morph' | 'station_cycle' | 'harmonic_drift';
+export type AiDjTransitionStyle = 'harmonic_blend' | 'filter_sweep' | 'echo_out';
+
+export interface AiDjQueueItem {
+  id: string;
+  stationId: StationGenre;
+  title: string;
+  prompt: string;
+  requestedBy: string;
+  djModelId: string;
+  createdAt: number;
+}
 
 export interface AutoDjConfig {
   enabled: boolean;
   intervalBars: 4 | 8 | 16;
   mode: AutoDjMode;
   lastTransitionAt: number | null;
+  transitionStyle?: AiDjTransitionStyle;
+  autoProduceTracks?: boolean;
+  activeDjPersona?: string;
+  activeDjModelId?: string;
+  lastDjAction?: string;
+  lastProductionAt?: number | null;
+  tracksProducedCount?: number;
+  reactionInfluence?: string;
+  swarmAdaptiveFocus?: string;
+}
+
+export type MidiCcTarget =
+  | 'filterCutoff'
+  | 'filterResonance'
+  | 'wavetableIndex'
+  | 'lfoDepth'
+  | 'stereoPan'
+  | 'drive';
+
+export interface MidiDeviceInfo {
+  id: string;
+  name: string;
+  manufacturer: string;
+  state: 'connected' | 'disconnected';
+  connection: 'open' | 'closed' | 'pending';
+}
+
+export interface MidiLiveEvent {
+  id: string;
+  timestamp: number;
+  kind: 'note_on' | 'note_off' | 'cc' | 'pitch_bend';
+  channel: number;
+  noteOrCc: number;
+  value: number;
+  label: string;
+}
+
+export interface MidiStateSnapshot {
+  supported: boolean;
+  permissionState: 'idle' | 'granted' | 'denied' | 'unsupported';
+  error: string | null;
+  inputs: MidiDeviceInfo[];
+  selectedInputId: string; // 'all' or device id
+  channelFilter: number; // 0 = all, 1..16
+  activeNotes: number[];
+  sustainDown: boolean;
+  pitchBendSemitones: number;
+  ccMappings: Record<number, MidiCcTarget>;
+  learningTarget: MidiCcTarget | null;
+  recentEvents: MidiLiveEvent[];
 }
 
 export interface CollectiveStateSnapshot {
@@ -289,8 +486,10 @@ export interface CollectiveStateSnapshot {
   worldListeners: number;
   serverEpochMs: number;
   autoDj?: AutoDjConfig;
+  djQueue?: AiDjQueueItem[];
   recentReactions?: ListenerReactionEvent[];
   reactionTallies?: Record<StationGenre, Record<ReactionKind, number>>;
+  swarmArchitecture?: SwarmArchitectureSummary;
 }
 
 export type ServerWsEvent =
@@ -329,6 +528,7 @@ export type ServerWsEvent =
         convergenceMode: string;
         activeTaskForceIds: string[];
         stationMemory: Record<StationGenre, StationMemory>;
+        swarmArchitecture?: SwarmArchitectureSummary;
       };
     }
   | {
@@ -386,6 +586,7 @@ export type ServerWsEvent =
       type: 'autodj:status';
       payload: {
         autoDj: AutoDjConfig;
+        djQueue?: AiDjQueueItem[];
       };
     }
   | {
@@ -393,6 +594,15 @@ export type ServerWsEvent =
       payload: {
         stations: Record<StationGenre, StationStreamTelemetry>;
         serverEpochMs: number;
+      };
+    }
+  | {
+      type: 'station:founded';
+      payload: {
+        station: StationState;
+        stationMemory: StationMemory;
+        totalCyclesCompleted: number;
+        evolutionLogEntry?: EvolutionLogEntry;
       };
     }
   | {

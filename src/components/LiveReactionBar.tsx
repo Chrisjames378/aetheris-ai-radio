@@ -15,6 +15,7 @@ interface LiveReactionBarProps {
   b2bNotice: string | null;
   onSendReaction: (kind: ReactionKind) => void;
   onUpdateAutoDj: (partial: Partial<AutoDjConfig>) => void;
+  onOpenAiDjModal?: () => void;
 }
 
 const REACTIONS: {
@@ -37,6 +38,7 @@ export function LiveReactionBar({
   b2bNotice,
   onSendReaction,
   onUpdateAutoDj,
+  onOpenAiDjModal,
 }: LiveReactionBarProps) {
   const stationReactions = recentReactions
     .filter((r) => r.stationId === activeStationId)
@@ -89,10 +91,10 @@ export function LiveReactionBar({
             />
             <div>
               <div className="text-xs font-semibold text-[#F1F3F5]">
-                Auto-DJ Morph
+                {autoDj.activeDjPersona || 'DJ Vesper'} · Auto-DJ
               </div>
               <div className="text-[10px] text-[#6E7781]">
-                Mood-steered bar transitions
+                {autoDj.transitionStyle ? autoDj.transitionStyle.replace('_', ' ') : 'harmonic blend'} · {autoDj.tracksProducedCount ?? 0} tracks mixed
               </div>
             </div>
           </div>
@@ -135,8 +137,18 @@ export function LiveReactionBar({
                 : 'border border-white/14 bg-[#171B22] text-[#D1D5DB] hover:bg-[#1E242E]'
             }`}
           >
-            {autoDj.enabled ? 'Auto-DJ On' : 'Enable Auto-DJ'}
+            {autoDj.enabled ? 'AI DJ On' : 'Enable AI DJ'}
           </button>
+
+          {onOpenAiDjModal && (
+            <button
+              type="button"
+              onClick={onOpenAiDjModal}
+              className="rounded-md border border-amber-500/40 bg-amber-500/12 px-2.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20 transition-colors whitespace-nowrap shrink-0"
+            >
+              DJ Deck
+            </button>
+          )}
         </div>
       </div>
 

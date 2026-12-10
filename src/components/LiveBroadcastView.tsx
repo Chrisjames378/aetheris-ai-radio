@@ -1,10 +1,12 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useCallback, useState } from 'react';
 import {
   Disc3,
+  Layers,
   Mic,
   RefreshCw,
   Send,
   Sliders,
+  Sparkles,
   Square,
   ThumbsDown,
   ThumbsUp,
@@ -17,12 +19,18 @@ import {
   ReactionKind,
   StationGenre,
   StationStreamTelemetry,
+  VisualizerMode,
 } from '../types/radio';
 import { resolvePatchSpatial } from '../audio/spatialConfig';
+import { BroadcastHeaderAnalyzer } from './BroadcastHeaderAnalyzer';
+import { EvolutionDirectiveModal } from './EvolutionDirectiveModal';
 import { LiveReactionBar } from './LiveReactionBar';
 import { LiveStreamEndpointPanel } from './LiveStreamEndpointPanel';
+import { ModelCooperationLogPanel } from './ModelCooperationLogPanel';
+import { ProceduralCoverArt } from './ProceduralCoverArt';
 import { RadioScheduleWidget } from './RadioScheduleWidget';
 import { SpectrumVisualizer } from './SpectrumVisualizer';
+import { ThreeAudioStage } from './ThreeAudioStage';
 
 interface LiveBroadcastViewProps {
   collective: CollectiveStateSnapshot;
@@ -36,6 +44,11 @@ interface LiveBroadcastViewProps {
   isRecording: boolean;
   onToggleRecord: () => void;
   onTriggerEvolution: (stationId: StationGenre, prompt?: string) => Promise<void>;
+  onRunConsensusCycle?: (
+    stationId: StationGenre,
+    directive?: string,
+    consensusThreshold?: number
+  ) => Promise<void>;
   onSendListenerChat: (stationId: StationGenre, message: string) => Promise<void>;
   onPlayMessageAudio: (msg: RadioBroadcastMessage) => void;
   onOpenSynthStudio: () => void;
@@ -52,6 +65,11 @@ interface LiveBroadcastViewProps {
   streamTelemetry: Record<StationGenre, StationStreamTelemetry> | null;
   onStopLocalSynth: () => void;
   masterVolume: number;
+  onOpenCollective: () => void;
+  visualizerMode: VisualizerMode;
+  onChangeVisualizerMode: (mode: VisualizerMode) => void;
+  onOpenAiDjModal: () => void;
+  onOpenProductionModal: () => void;
 }
 
 const STATION_ORDER: StationGenre[] = [
@@ -102,6 +120,7 @@ export function LiveBroadcastView({
   isRecording,
   onToggleRecord,
   onTriggerEvolution,
+  onRunConsensusCycle,
   onSendListenerChat,
   onPlayMessageAudio,
   onOpenSynthStudio,
@@ -113,15 +132,39 @@ export function LiveBroadcastView({
   streamTelemetry,
   onStopLocalSynth,
   masterVolume,
+  onOpenCollective,
+  visualizerMode,
+  onChangeVisualizerMode,
+  onOpenAiDjModal,
+  onOpenProductionModal,
 }: LiveBroadcastViewProps) {
   const [topicInput, setTopicInput] = useState('');
   const [isSendingChat, setIsSendingChat] = useState(false);
   const [isEvolving, setIsEvolving] = useState(false);
+  const [showEvolutionModal, setShowEvolutionModal] = useState(false);
+  const [isStreamActive, setIsStreamActive] = useState(false);
+  const [streamAnalyser, setStreamAnalyser] = useState<AnalyserNode | null>(null);
+
+  const handleStreamStateChange = useCallback(
+    (isPlaying: boolean, analyser: AnalyserNode | null) => {
+      setIsStreamActive(isPlaying);
+      setStreamAnalyser(analyser);
+    },
+    []
+  );
 
   const station = collective.stations[activeStationId];
   const patch = station.currentPatch;
   const trackVotes = station.currentTrackVotes ?? { up: 0, down: 0 };
   const trackVoteChoice = userVotes[`track:${patch.id}`];
+  const anyAudioPlaying = isAudioActive || isStreamActive;
+  const activeTelemetry = streamTelemetry?.[activeStationId];
+  const effectiveBar = isStreamActive
+    ? (activeTelemetry?.bar ?? currentBar)
+    : currentBar;
+  const effectiveStep = isStreamActive
+    ? (activeTelemetry?.step ?? currentStep)
+    : currentStep;
 
   const handleChatSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -148,6 +191,21 @@ export function LiveBroadcastView({
 
   return (
     <div className="space-y-6">
+      {/* Live Broadcast Header FFT Spectrum & Waveform Analyzer */}
+      <BroadcastHeaderAnalyzer
+        station={station}
+        isAudioActive={isAudioActive}
+        isStreamActive={isStreamActive}
+        externalAnalyser={streamAnalyser}
+        onStartAudio={onStartAudio}
+        currentBar={effectiveBar}
+        currentStep={effectiveStep}
+        swarmArchitecture={collective.swarmArchitecture}
+        convergenceMode={collective.convergenceMode}
+        visualizerMode={visualizerMode}
+        onChangeVisualizerMode={onChangeVisualizerMode}
+      />
+
       {/* Station Channel Switcher */}
       <section aria-label="Live radio stations">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -166,11 +224,10 @@ export function LiveBroadcastView({
                 }`}
               >
                 <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded bg-[#1B2028]">
-                  <img
-                    src={st.coverImage}
-                    alt={`${st.name} station cover`}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover"
+                  <ProceduralCoverArt
+                    stationId={id}
+                    patch={st.currentPatch}
+                    size="sm"
                   />
                 </div>
                 <div className="min-w-0 flex-1">
@@ -208,11 +265,12 @@ export function LiveBroadcastView({
           <div>
             <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
               <div className="h-32 w-32 shrink-0 overflow-hidden rounded-md border border-white/8 bg-[#181C24]">
-                <img
-                  src={station.coverImage}
-                  alt={`${station.name} artwork`}
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
+                <ProceduralCoverArt
+                  stationId={activeStationId}
+                  patch={patch}
+                  cycleCount={station.cycleCount}
+                  size="lg"
+                  allowDownload
                 />
               </div>
 
@@ -301,20 +359,31 @@ export function LiveBroadcastView({
             <div className="mt-6">
               <div className="mb-2 flex items-center justify-between text-xs text-[#8B949E]">
                 <span>
-                  {isSpeaking
+                  {isSpeaking || (isStreamActive && activeTelemetry?.voiceActive)
                     ? 'Host voice transmission active (music ducked)'
-                    : isAudioActive
-                      ? `Streaming live Web Audio synthesis · ${station.name}`
-                      : 'Broadcast synthesizer standing by'}
+                    : isStreamActive
+                      ? `Streaming live HTTP radio endpoint · ${station.name}`
+                      : isAudioActive
+                        ? `Streaming live Web Audio synthesis · ${station.name}`
+                        : 'Broadcast synthesizer standing by'}
                 </span>
                 <span className="font-mono tabular-nums">
-                  {['Intro', 'Groove', 'Harmonic Lift', 'Turnaround'][currentBar] ?? 'Intro'} · Bar{' '}
-                  {currentBar + 1}/4 · Step{' '}
-                  {String(currentStep + 1).padStart(2, '0')}/16
+                  {['Intro', 'Groove', 'Harmonic Lift', 'Turnaround'][effectiveBar] ?? 'Intro'} · Bar{' '}
+                  {effectiveBar + 1}/4 · Step{' '}
+                  {String(effectiveStep + 1).padStart(2, '0')}/16
                 </span>
               </div>
 
-              <SpectrumVisualizer isAudioActive={isAudioActive} bpm={patch.bpm} />
+              <SpectrumVisualizer
+                stationId={station.id}
+                isAudioActive={isAudioActive}
+                isStreamActive={isStreamActive}
+                externalAnalyser={streamAnalyser}
+                bpm={patch.bpm}
+                patch={patch}
+                activeStep={effectiveStep}
+                activeBar={effectiveBar}
+              />
 
               {/* 4-Bar Arrangement Progress Strip */}
               <div
@@ -323,7 +392,7 @@ export function LiveBroadcastView({
               >
                 {(['Bar 1 · Intro', 'Bar 2 · Groove', 'Bar 3 · Lift', 'Bar 4 · Turn'] as const).map(
                   (label, barIdx) => {
-                    const isActiveBar = isAudioActive && currentBar === barIdx;
+                    const isActiveBar = anyAudioPlaying && effectiveBar === barIdx;
                     return (
                       <div
                         key={label}
@@ -346,7 +415,7 @@ export function LiveBroadcastView({
                 aria-label="16-step synthesizer sequence position"
               >
                 {Array.from({ length: 16 }).map((_, idx) => {
-                  const isCurrent = isAudioActive && currentStep === idx;
+                  const isCurrent = anyAudioPlaying && effectiveStep === idx;
                   const hasNote =
                     patch.steps.kick[idx] > 0 ||
                     patch.steps.lead[idx] !== null ||
@@ -403,11 +472,30 @@ export function LiveBroadcastView({
 
               <button
                 type="button"
+                onClick={() => setShowEvolutionModal(true)}
+                disabled={isEvolving || station.isSynthesizing}
+                className="inline-flex items-center gap-2 rounded-md border border-amber-500/45 bg-amber-500/12 px-3.5 py-2 text-xs font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Steer Mood...</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={onOpenSynthStudio}
                 className="inline-flex items-center gap-2 rounded-md border border-white/14 bg-[#171B22] px-4 py-2 text-xs font-medium text-[#F1F3F5] hover:bg-[#1E242E] transition-colors whitespace-nowrap shrink-0"
               >
                 <Sliders className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Open Synth Rack</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenProductionModal}
+                className="inline-flex items-center gap-2 rounded-md border border-sky-500/40 bg-sky-500/12 px-3.5 py-2 text-xs font-medium text-sky-300 hover:bg-sky-500/20 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>6-Cluster Pipeline</span>
               </button>
             </div>
 
@@ -602,6 +690,19 @@ export function LiveBroadcastView({
         </div>
       </section>
 
+      {/* Interactive 60fps Audio-Reactive 3D Stage */}
+      <ThreeAudioStage
+        stationId={activeStationId}
+        stationName={station.name}
+        genreLabel={station.genreLabel}
+        patch={patch}
+        isAudioActive={isAudioActive}
+        isStreamActive={isStreamActive}
+        externalAnalyser={streamAnalyser}
+        currentBar={effectiveBar}
+        currentStep={effectiveStep}
+      />
+
       {/* Live Server-Rendered Radio Streaming Endpoint */}
       <LiveStreamEndpointPanel
         activeStationId={activeStationId}
@@ -611,6 +712,15 @@ export function LiveBroadcastView({
         onStopLocalSynth={onStopLocalSynth}
         masterVolume={masterVolume}
         onSelectStation={onSelectStation}
+        onStreamStateChange={handleStreamStateChange}
+      />
+
+      {/* Live 512-Model Cooperation & Evolution Status Logs */}
+      <ModelCooperationLogPanel
+        collective={collective}
+        activeStationId={activeStationId}
+        streamTelemetry={streamTelemetry}
+        onOpenCollective={onOpenCollective}
       />
 
       {/* Live Listener Reactions & Autonomous Auto-DJ */}
@@ -637,6 +747,7 @@ export function LiveBroadcastView({
         b2bNotice={b2bNotice}
         onSendReaction={onSendReaction}
         onUpdateAutoDj={onUpdateAutoDj}
+        onOpenAiDjModal={onOpenAiDjModal}
       />
 
       {/* 4-Column Collective Readout Strip */}
@@ -692,6 +803,27 @@ export function LiveBroadcastView({
         activeStationId={activeStationId}
         onTriggerEvolution={onTriggerEvolution}
         onSelectStation={onSelectStation}
+      />
+
+      <EvolutionDirectiveModal
+        isOpen={showEvolutionModal}
+        onClose={() => setShowEvolutionModal(false)}
+        stationId={activeStationId}
+        onSelectStation={onSelectStation}
+        stationNames={{
+          witchhouse: collective.stations.witchhouse.name,
+          wave: collective.stations.wave.name,
+          future_garage: collective.stations.future_garage.name,
+          progressive_trance: collective.stations.progressive_trance.name,
+        }}
+        isSynthesizing={station.isSynthesizing}
+        onSubmitEvolution={async (stId, directiveText, quorumThreshold) => {
+          if (onRunConsensusCycle) {
+            await onRunConsensusCycle(stId, directiveText, quorumThreshold);
+          } else {
+            await onTriggerEvolution(stId, directiveText);
+          }
+        }}
       />
     </div>
   );

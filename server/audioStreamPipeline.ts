@@ -1,6 +1,12 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
 import type { Request, Response } from 'express';
 import { normToParamValue } from '../src/audio/automationConfig.ts';
+import {
+  computeSyncedLfoHz,
+  resolvePatchLfoMatrix,
+  resolvePatchWavetableIndex,
+  sampleLfoWaveform,
+} from '../src/audio/lfoMatrixConfig.ts';
 import { computeStemSpatialCoords, resolvePatchSpatial } from '../src/audio/spatialConfig.ts';
 import {
   OscWaveform,
@@ -74,6 +80,36 @@ function sampleOsc(wave: OscWaveform, phase: number, dt: number): number {
       return s * 0.78;
     }
   }
+}
+
+function sampleWavetable(wtIndex01: number, phase: number, dt: number): number {
+  const wt = clamp(wtIndex01, 0, 1);
+  const twoPi = phase * Math.PI * 2;
+  if (wt < 0.25) {
+    const t = wt / 0.25;
+    const sine = Math.sin(twoPi);
+    const warm = Math.sin(twoPi) * 0.78 + Math.sin(twoPi * 3) * 0.24;
+    return sine * (1 - t) + warm * t;
+  }
+  if (wt < 0.55) {
+    const t = (wt - 0.25) / 0.3;
+    const warm = Math.sin(twoPi) * 0.78 + Math.sin(twoPi * 3) * 0.24;
+    const saw = sampleOsc('sawtooth', phase, dt);
+    return warm * (1 - t) + saw * t;
+  }
+  if (wt < 0.8) {
+    const t = (wt - 0.55) / 0.25;
+    const saw = sampleOsc('sawtooth', phase, dt);
+    const pwm = sampleOsc('square', phase, dt) * 0.7 + Math.sin(twoPi * 5) * 0.24;
+    return saw * (1 - t) + pwm * t;
+  }
+  const t = (wt - 0.8) / 0.2;
+  const pwm = sampleOsc('square', phase, dt) * 0.7 + Math.sin(twoPi * 5) * 0.24;
+  const hyper =
+    sampleOsc('sawtooth', phase, dt) * 0.68 +
+    Math.sin(twoPi * 2) * 0.22 +
+    Math.sin(twoPi * 7) * 0.16;
+  return pwm * (1 - t) + hyper * t;
 }
 
 function panGains(x: number, z: number): { l: number; r: number } {
@@ -181,6 +217,15 @@ interface PadVoice {
   panOffset: number;
 }
 
+interface GranularGrain {
+  active: boolean;
+  freq: number;
+  phase: number;
+  ageSamples: number;
+  durSamples: number;
+  pan: number;
+}
+
 class PatchSynthDeck {
   private genre: StationGenre;
   public patch: SynthPatch;
@@ -217,12 +262,26 @@ class PatchSynthDeck {
   private leadEnv = 0;
   private leadStage: 'idle' | 'attack' | 'decay' | 'sustain' | 'release' = 'idle';
 
-  // Pad polyphony
+  // Pad polyphony + granular shimmer pool
   private padVoices: PadVoice[] = [];
   private padEnv = 0;
+  private grains: GranularGrain[] = Array.from({ length: 6 }, () => ({
+    active: false,
+    freq: 440,
+    phase: 0,
+    ageSamples: 0,
+    durSamples: STREAM_SAMPLE_RATE,
+    pan: 0,
+  }));
+  private nextGrainSlot = 0;
 
-  // Filter + LFO + ambient noise
+  // Filter + 4-Destination LFO Matrix + tape texture ambient noise
   private lfoPhase = 0;
+  private lfoCutoffPhase = 0;
+  private lfoResPhase = 0;
+  private lfoPanPhase = 0;
+  private lfoWtPhase = 0;
+  private tapeFlutterPhase = 0;
   private svfLowL = 0;
   private svfBandL = 0;
   private svfLowR = 0;
@@ -379,6 +438,23 @@ class PatchSynthDeck {
       }));
       this.padEnv = 0.25;
     }
+
+    // Key- & BPM-locked granular shimmer cloud on every quarter-note beat
+    if (this.step16 % 4 === 0) {
+      const chords = p.steps.padChords;
+      const chord = chords?.[this.barIndex % Math.max(1, chords.length)] ?? [0, 2, 4];
+      const beatSamples = Math.max(4410, Math.round((60 / clamp(p.bpm, 55, 165)) * STREAM_SAMPLE_RATE));
+      const deg = chord[(step64 + this.nextGrainSlot) % Math.max(1, chord.length)] ?? 0;
+      const octaveBoost = (this.nextGrainSlot % 2) + 2;
+      const g = this.grains[this.nextGrainSlot % this.grains.length];
+      g.active = true;
+      g.freq = midiToFreq(degreeToMidi(p.rootMidi, p.scaleIntervals, deg, octaveBoost));
+      g.phase = 0;
+      g.ageSamples = 0;
+      g.durSamples = Math.round(beatSamples * 1.45);
+      g.pan = (((step64 + this.nextGrainSlot * 3) % 5) - 2) * 0.35;
+      this.nextGrainSlot = (this.nextGrainSlot + 1) % this.grains.length;
+    }
   }
 
   public renderBlock(outL: Float32Array, outR: Float32Array, numSamples: number) {
@@ -397,8 +473,29 @@ class PatchSynthDeck {
     const relCoef = Math.exp(-1 / Math.max(120, clamp(p.release, 0.05, 2.2) * STREAM_SAMPLE_RATE));
     const sustainLvl = clamp(p.sustain, 0.05, 1.0);
 
-    const snareDecay = this.genre === 'witchhouse' ? 0.99935 : this.genre === 'future_garage' ? 0.9985 : 0.999;
-    const kickDecay = this.genre === 'witchhouse' ? 0.99965 : 0.99935;
+    const snareDecay =
+      this.genre === 'witchhouse'
+        ? 0.99935
+        : this.genre === 'future_garage'
+          ? 0.9985
+          : bpm < 95
+            ? 0.9993
+            : bpm > 130
+              ? 0.9987
+              : 0.999;
+    const kickDecay =
+      this.genre === 'witchhouse'
+        ? 0.99965
+        : bpm < 95
+          ? 0.9996
+          : 0.99935;
+
+    const lfoMatrix = resolvePatchLfoMatrix(p, this.genre);
+    const baseWt = resolvePatchWavetableIndex(p, this.genre);
+    const cutLfoHz = computeSyncedLfoHz(lfoMatrix.filterCutoff, bpm);
+    const resLfoHz = computeSyncedLfoHz(lfoMatrix.filterResonance, bpm);
+    const panLfoHz = computeSyncedLfoHz(lfoMatrix.stereoPan, bpm);
+    const wtLfoHz = computeSyncedLfoHz(lfoMatrix.wavetableIndex, bpm);
 
     for (let i = 0; i < numSamples; i++) {
       if (this.stepSamplePos >= this.stepTotalSamples) {
@@ -408,6 +505,39 @@ class PatchSynthDeck {
       this.stepSamplePos += 1;
 
       const white = this.nextWhiteNoise();
+
+      // Advance 4-Destination LFO Matrix Phases
+      this.lfoPhase = (this.lfoPhase + clamp(p.lfoRate, 0.05, 5) / STREAM_SAMPLE_RATE) % 1;
+      this.lfoCutoffPhase = (this.lfoCutoffPhase + cutLfoHz / STREAM_SAMPLE_RATE) % 1;
+      this.lfoResPhase = (this.lfoResPhase + resLfoHz / STREAM_SAMPLE_RATE) % 1;
+      this.lfoPanPhase = (this.lfoPanPhase + panLfoHz / STREAM_SAMPLE_RATE) % 1;
+      this.lfoWtPhase = (this.lfoWtPhase + wtLfoHz / STREAM_SAMPLE_RATE) % 1;
+
+      const cutMod = lfoMatrix.filterCutoff.enabled
+        ? sampleLfoWaveform(lfoMatrix.filterCutoff.waveform, this.lfoCutoffPhase) *
+          lfoMatrix.filterCutoff.amount *
+          Math.max(320, this.effLfoDepth * 1.2)
+        : sampleLfoWaveform('sine', this.lfoPhase) * this.effLfoDepth * 0.65;
+
+      const resMod = lfoMatrix.filterResonance.enabled
+        ? sampleLfoWaveform(lfoMatrix.filterResonance.waveform, this.lfoResPhase) *
+          lfoMatrix.filterResonance.amount *
+          3.4
+        : 0;
+
+      const panMod = lfoMatrix.stereoPan.enabled
+        ? sampleLfoWaveform(lfoMatrix.stereoPan.waveform, this.lfoPanPhase) *
+          lfoMatrix.stereoPan.amount *
+          0.68
+        : 0;
+
+      const wtMod = lfoMatrix.wavetableIndex.enabled
+        ? sampleLfoWaveform(lfoMatrix.wavetableIndex.waveform, this.lfoWtPhase) *
+          lfoMatrix.wavetableIndex.amount *
+          0.42
+        : 0;
+
+      const effWt = clamp(baseWt + wtMod, 0, 1);
 
       // Sidechain recovery
       this.sidechainDuck += (1.0 - this.sidechainDuck) * 0.00028;
@@ -456,7 +586,7 @@ class PatchSynthDeck {
         this.bassEnv *= this.bassGate ? 0.99993 : 0.9989;
       }
 
-      // 5. Lead ADSR
+      // 5. Lead ADSR + Wavetable Morphing
       if (this.leadStage === 'attack') {
         this.leadEnv += atkInc;
         if (this.leadEnv >= 1) {
@@ -482,9 +612,9 @@ class PatchSynthDeck {
         const dtL2 = (this.leadFreq * detuneRatio) / STREAM_SAMPLE_RATE;
         this.leadPhase1 = (this.leadPhase1 + dtL1) % 1;
         this.leadPhase2 = (this.leadPhase2 + dtL2) % 1;
-        const l1 = sampleOsc(p.osc1Wave, this.leadPhase1, dtL1);
+        const l1 = sampleWavetable(effWt, this.leadPhase1, dtL1);
         const l2 = sampleOsc(p.osc2Wave, this.leadPhase2, dtL2);
-        leadSig = (l1 + l2) * 0.16 * this.leadEnv;
+        leadSig = (l1 * 0.65 + l2 * 0.35) * 0.17 * this.leadEnv;
       }
 
       // 6. Pad polyphonic chord
@@ -502,28 +632,53 @@ class PatchSynthDeck {
         padR += val * sideR;
       }
 
-      // Ambient vinyl / atmosphere noise
-      this.noiseLp += (white - this.noiseLp) * 0.09;
-      const noiseBed = this.noiseLp * clamp(p.noiseLevel, 0, 0.35) * 0.14;
+      // 6b. Key-locked Granular Shimmer Grains
+      let granL = 0;
+      let granR = 0;
+      for (let gi = 0; gi < this.grains.length; gi++) {
+        const gr = this.grains[gi];
+        if (!gr.active) continue;
+        const progress = gr.ageSamples / gr.durSamples;
+        if (progress >= 1) {
+          gr.active = false;
+          continue;
+        }
+        const hann = 0.5 * (1 - Math.cos(Math.PI * 2 * progress));
+        gr.phase = (gr.phase + gr.freq / STREAM_SAMPLE_RATE) % 1;
+        const sig = Math.sin(gr.phase * Math.PI * 2) * hann * 0.048 * this.sidechainDuck;
+        const panNorm = clamp(gr.pan, -1, 1);
+        granL += sig * (0.5 - panNorm * 0.38);
+        granR += sig * (0.5 + panNorm * 0.38);
+        gr.ageSamples += 1;
+      }
+
+      // Ambient BPM-locked tape flutter + vinyl noise
+      this.tapeFlutterPhase = (this.tapeFlutterPhase + ((bpm / 60) * 0.5) / STREAM_SAMPLE_RATE) % 1;
+      const tapeFlutter = 0.72 + 0.28 * Math.sin(this.tapeFlutterPhase * Math.PI * 2);
+      this.noiseLp += (white - this.noiseLp) * 0.085;
+      const noiseBed = this.noiseLp * Math.max(0.03, clamp(p.noiseLevel, 0, 0.35)) * 0.14 * tapeFlutter;
+
+      // Apply LFO stereo pan modulation to lead pan gains
+      const dynLeadPanL = clamp(this.leadPan.l * (1 - panMod * 0.45), 0.1, 1.25);
+      const dynLeadPanR = clamp(this.leadPan.r * (1 + panMod * 0.45), 0.1, 1.25);
 
       // Spatial stem stereo sum (pre-filter synth + drums)
       const synthPreL =
         bassSig * this.bassPan.l +
-        leadSig * this.leadPan.l +
-        padL * this.padPan.l * 1.4 +
+        leadSig * dynLeadPanL +
+        (padL + granL) * this.padPan.l * 1.4 +
         noiseBed;
       const synthPreR =
         bassSig * this.bassPan.r +
-        leadSig * this.leadPan.r +
-        padR * this.padPan.r * 1.4 +
+        leadSig * dynLeadPanR +
+        (padR + granR) * this.padPan.r * 1.4 +
         noiseBed;
 
       // LFO + State Variable Filter
-      this.lfoPhase = (this.lfoPhase + clamp(p.lfoRate, 0.05, 5) / STREAM_SAMPLE_RATE) % 1;
-      const lfoVal = Math.sin(this.lfoPhase * Math.PI * 2);
-      const cutHz = clamp(this.effCutoff + lfoVal * this.effLfoDepth * 0.65, 160, 8800);
+      const cutHz = clamp(this.effCutoff + cutMod, 160, 8800);
+      const effQ = clamp(this.effResonance + resMod, 0.6, 12.0);
       const fCoef = Math.min(0.85, 2 * Math.sin((Math.PI * cutHz) / STREAM_SAMPLE_RATE));
-      const qDamp = clamp(1 / Math.max(0.55, this.effResonance * 0.5), 0.14, 1.35);
+      const qDamp = clamp(1 / Math.max(0.55, effQ * 0.5), 0.14, 1.35);
 
       const highL = synthPreL - this.svfLowL - qDamp * this.svfBandL;
       this.svfBandL += fCoef * highL;
@@ -1032,7 +1187,7 @@ class StationStreamChannel {
 }
 
 export class AudioStreamPipeline {
-  private channels: Record<StationGenre, StationStreamChannel>;
+  private channels = new Map<StationGenre, StationStreamChannel>();
   private running = false;
   private timer: NodeJS.Timeout | null = null;
   private nextTickMs = 0;
@@ -1043,15 +1198,23 @@ export class AudioStreamPipeline {
   private readonly scratchBR = new Float32Array(BLOCK_FRAMES);
 
   constructor(initialPatches: Record<StationGenre, SynthPatch>) {
-    this.channels = {
-      witchhouse: new StationStreamChannel('witchhouse', initialPatches.witchhouse),
-      wave: new StationStreamChannel('wave', initialPatches.wave),
-      future_garage: new StationStreamChannel('future_garage', initialPatches.future_garage),
-      progressive_trance: new StationStreamChannel(
-        'progressive_trance',
-        initialPatches.progressive_trance
-      ),
-    };
+    for (const [stationId, patch] of Object.entries(initialPatches)) {
+      if (patch) {
+        this.channels.set(stationId, new StationStreamChannel(stationId, patch));
+      }
+    }
+  }
+
+  public hasChannel(stationId: StationGenre): boolean {
+    return this.channels.has(stationId);
+  }
+
+  public addChannel(stationId: StationGenre, initialPatch: SynthPatch) {
+    if (!this.channels.has(stationId)) {
+      this.channels.set(stationId, new StationStreamChannel(stationId, initialPatch));
+    } else {
+      this.channels.get(stationId)?.updatePatch(initialPatch);
+    }
   }
 
   public start() {
@@ -1066,30 +1229,14 @@ export class AudioStreamPipeline {
     const now = Date.now();
     let ticksDue = 0;
     while (this.nextTickMs <= now && ticksDue < 2) {
-      this.channels.witchhouse.tickBlock(
-        this.scratchAL,
-        this.scratchAR,
-        this.scratchBL,
-        this.scratchBR
-      );
-      this.channels.wave.tickBlock(
-        this.scratchAL,
-        this.scratchAR,
-        this.scratchBL,
-        this.scratchBR
-      );
-      this.channels.future_garage.tickBlock(
-        this.scratchAL,
-        this.scratchAR,
-        this.scratchBL,
-        this.scratchBR
-      );
-      this.channels.progressive_trance.tickBlock(
-        this.scratchAL,
-        this.scratchAR,
-        this.scratchBL,
-        this.scratchBR
-      );
+      for (const channel of this.channels.values()) {
+        channel.tickBlock(
+          this.scratchAL,
+          this.scratchAR,
+          this.scratchBL,
+          this.scratchBR
+        );
+      }
       this.nextTickMs += BLOCK_MS;
       ticksDue += 1;
     }
@@ -1103,7 +1250,7 @@ export class AudioStreamPipeline {
   }
 
   public updateStationPatch(stationId: StationGenre, patch: SynthPatch) {
-    this.channels[stationId]?.updatePatch(patch);
+    this.channels.get(stationId)?.updatePatch(patch);
   }
 
   public enqueueHostVoice(
@@ -1111,7 +1258,7 @@ export class AudioStreamPipeline {
     audioBase64: string,
     audioMimeType: string
   ) {
-    this.channels[stationId]?.enqueueHostVoice(audioBase64, audioMimeType);
+    this.channels.get(stationId)?.enqueueHostVoice(audioBase64, audioMimeType);
   }
 
   public attachHttpStream(
@@ -1122,33 +1269,35 @@ export class AudioStreamPipeline {
     stationName: string,
     genreLabel: string
   ) {
-    this.channels[stationId].attachHttpClient(req, res, format, stationName, genreLabel);
+    const channel = this.channels.get(stationId);
+    if (!channel) {
+      res.status(404).json({ error: 'Unknown radio station channel.' });
+      return;
+    }
+    channel.attachHttpClient(req, res, format, stationName, genreLabel);
   }
 
   public getTotalHttpListeners(): number {
-    return (
-      this.channels.witchhouse.getHttpListenerCount() +
-      this.channels.wave.getHttpListenerCount() +
-      this.channels.future_garage.getHttpListenerCount() +
-      this.channels.progressive_trance.getHttpListenerCount()
-    );
+    let total = 0;
+    for (const channel of this.channels.values()) {
+      total += channel.getHttpListenerCount();
+    }
+    return total;
   }
 
   public getHttpListenerCounts(): Record<StationGenre, number> {
-    return {
-      witchhouse: this.channels.witchhouse.getHttpListenerCount(),
-      wave: this.channels.wave.getHttpListenerCount(),
-      future_garage: this.channels.future_garage.getHttpListenerCount(),
-      progressive_trance: this.channels.progressive_trance.getHttpListenerCount(),
-    };
+    const counts: Record<StationGenre, number> = {};
+    for (const [id, channel] of this.channels.entries()) {
+      counts[id] = channel.getHttpListenerCount();
+    }
+    return counts;
   }
 
   public getTelemetryMap(): Record<StationGenre, StationStreamTelemetry> {
-    return {
-      witchhouse: this.channels.witchhouse.getTelemetry(),
-      wave: this.channels.wave.getTelemetry(),
-      future_garage: this.channels.future_garage.getTelemetry(),
-      progressive_trance: this.channels.progressive_trance.getTelemetry(),
-    };
+    const map: Record<StationGenre, StationStreamTelemetry> = {};
+    for (const [id, channel] of this.channels.entries()) {
+      map[id] = channel.getTelemetry();
+    }
+    return map;
   }
 }

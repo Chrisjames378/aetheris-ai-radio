@@ -1,5 +1,20 @@
-import { Eye, EyeOff, LogIn, LogOut, Radio, Volume2, VolumeX } from 'lucide-react';
+import {
+  BarChart3,
+  Box,
+  Disc,
+  Disc3,
+  Eye,
+  EyeOff,
+  Grid3x3,
+  Keyboard,
+  LogIn,
+  LogOut,
+  Radio,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { VisualizerMode } from '../types/radio';
 
 export type WorkspaceTab = 'broadcast' | 'synth' | 'collective' | 'superintendent';
 
@@ -12,10 +27,15 @@ interface TopBarProps {
   onMasterVolumeChange: (volume: number) => void;
   showMoodCanvas: boolean;
   onToggleMoodCanvas: () => void;
+  visualizerMode: VisualizerMode;
+  onChangeVisualizerMode: (mode: VisualizerMode) => void;
   authUser: User | null;
   authBusy: boolean;
   onSignIn: () => void;
   onSignOut: () => void;
+  onOpenAiDjModal?: () => void;
+  onOpenMidiModal?: () => void;
+  aiDjActive?: boolean;
 }
 
 const NAV_ITEMS: { id: WorkspaceTab; label: string }[] = [
@@ -23,6 +43,29 @@ const NAV_ITEMS: { id: WorkspaceTab; label: string }[] = [
   { id: 'synth', label: 'Synth Studio' },
   { id: 'collective', label: 'Collective 512' },
   { id: 'superintendent', label: 'Superintendent' },
+];
+
+const VISUALIZER_MODES: {
+  id: VisualizerMode;
+  label: string;
+  title: string;
+}[] = [
+  { id: 'fft', label: 'FFT', title: 'FFT Frequency Spectrum' },
+  {
+    id: 'circular_oscilloscope',
+    label: 'Circular',
+    title: 'Circular Oscilloscope',
+  },
+  {
+    id: 'matrix_waterfall',
+    label: 'Matrix',
+    title: 'Matrix Waterfall Spectrogram',
+  },
+  {
+    id: 'webgl_3d_spectrum',
+    label: '3D',
+    title: '3D Perspective WebGL Frequency Shader',
+  },
 ];
 
 export function TopBar({
@@ -34,17 +77,22 @@ export function TopBar({
   onMasterVolumeChange,
   showMoodCanvas,
   onToggleMoodCanvas,
+  visualizerMode,
+  onChangeVisualizerMode,
   authUser,
   authBusy,
   onSignIn,
   onSignOut,
+  onOpenAiDjModal,
+  onOpenMidiModal,
+  aiDjActive = true,
 }: TopBarProps) {
   const volumePercent = Math.round(masterVolume * 100);
   const firstName = authUser?.displayName?.split(' ')[0] || 'Account';
 
   return (
     <header className="sticky top-0 z-30 border-b border-white/8 bg-[#0A0C0F]/95 backdrop-blur-sm">
-      <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2 px-3.5 py-2.5 sm:px-6 md:gap-6 md:py-3.5">
+      <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2 px-3.5 py-2.5 sm:px-6 md:gap-4 md:py-3.5">
         <button
           type="button"
           onClick={() => onSelectTab('broadcast')}
@@ -56,7 +104,7 @@ export function TopBar({
 
         <nav
           aria-label="Primary workspace navigation"
-          className="hidden md:flex items-center gap-6 overflow-x-auto"
+          className="hidden md:flex items-center gap-5 overflow-x-auto"
         >
           {NAV_ITEMS.map((item) => {
             const active = activeTab === item.id;
@@ -83,8 +131,8 @@ export function TopBar({
           })}
         </nav>
 
-        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-          <div className="hidden xl:flex items-center gap-2.5">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="hidden xl:flex items-center gap-2">
             <label
               htmlFor="master-volume-slider"
               className="text-xs text-[#8B949E] whitespace-nowrap"
@@ -100,11 +148,48 @@ export function TopBar({
               value={masterVolume}
               onChange={(e) => onMasterVolumeChange(Number(e.target.value))}
               aria-label="Master broadcast volume"
-              className="synth-slider w-20"
+              className="synth-slider w-16"
             />
             <span className="w-8 text-right font-mono text-xs text-[#D1D5DB] tabular-nums">
               {volumePercent}%
             </span>
+          </div>
+
+          {/* Visualizer Mode Segmented Toggle */}
+          <div
+            role="group"
+            aria-label="Visualizer mode"
+            className="inline-flex items-center rounded-md border border-white/12 bg-[#0B0D11] p-0.5 shrink-0"
+          >
+            {VISUALIZER_MODES.map((m) => {
+              const active = visualizerMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  aria-pressed={active}
+                  aria-label={m.title}
+                  title={m.title}
+                  onClick={() => onChangeVisualizerMode(m.id)}
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                    active
+                      ? 'bg-[#1D222B] text-amber-300'
+                      : 'text-[#8B949E] hover:text-[#F1F3F5]'
+                  }`}
+                >
+                  {m.id === 'fft' ? (
+                    <BarChart3 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : m.id === 'circular_oscilloscope' ? (
+                    <Disc className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : m.id === 'matrix_waterfall' ? (
+                    <Grid3x3 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Box className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="hidden lg:inline">{m.label}</span>
+                </button>
+              );
+            })}
           </div>
 
           <button
@@ -132,10 +217,38 @@ export function TopBar({
             ) : (
               <EyeOff className="h-3.5 w-3.5 text-[#6E7781]" aria-hidden="true" />
             )}
-            <span className="hidden lg:inline">
+            <span className="hidden xl:inline">
               {showMoodCanvas ? 'Canvas On' : 'Canvas Off'}
             </span>
           </button>
+
+          {onOpenAiDjModal && (
+            <button
+              type="button"
+              onClick={onOpenAiDjModal}
+              title="Open Autonomous AI DJ Deck & Queue"
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1.5 sm:px-2.5 sm:py-2 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                aiDjActive
+                  ? 'border-amber-500/35 bg-amber-500/12 text-amber-300 hover:bg-amber-500/20'
+                  : 'border-white/14 bg-[#171B22] text-[#D1D5DB] hover:bg-[#1E242E]'
+              }`}
+            >
+              <Disc3 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden lg:inline">AI DJ</span>
+            </button>
+          )}
+
+          {onOpenMidiModal && (
+            <button
+              type="button"
+              onClick={onOpenMidiModal}
+              title="Open Web MIDI Hardware Keyboard & CC Learn Rack"
+              className="inline-flex items-center gap-1.5 rounded-md border border-white/14 bg-[#171B22] px-2 py-1.5 sm:px-2.5 sm:py-2 text-xs font-medium text-[#D1D5DB] hover:bg-[#1E242E] transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+            >
+              <Keyboard className="h-3.5 w-3.5 text-sky-400 shrink-0" aria-hidden="true" />
+              <span className="hidden lg:inline">MIDI</span>
+            </button>
+          )}
 
           {authUser ? (
             <button
