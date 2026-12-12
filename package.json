@@ -28,7 +28,8 @@
     "testBroadcastDurableAdapters": "tsx --test server/broadcastDurableAdapters.test.ts",
     "testBroadcastUploadRouter": "tsx --test server/broadcastUploadRouter.test.ts",
     "testAudioAssetDecoder": "tsx --test server/audioAssetDecoder.test.ts",
-    "testBroadcastPlaybackWorker": "tsx --test server/broadcastPlaybackWorker.test.ts"
+    "testBroadcastPlaybackWorker": "tsx --test server/broadcastPlaybackWorker.test.ts",
+    "testBroadcastPlaybackSupervisor": "tsx --test server/broadcastPlaybackSupervisor.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
