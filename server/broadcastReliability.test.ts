@@ -8,6 +8,7 @@ import {
   evaluateBroadcastReadiness,
   isBroadcastHeartbeatStale,
   isCurrentEncoderProcess,
+  hasEncoderBeenStable,
   reduceBroadcastReliability,
   recordStationRenderOutcome,
 } from './broadcastReliability.ts';
