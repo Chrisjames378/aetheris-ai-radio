@@ -3,16 +3,16 @@ import test from 'node:test';
 import { renderCrossfadePcm } from '../src/lib/audioCrossfade.ts';
 
 test('renders equal-power overlap and concatenates the non-overlap regions', () => {
-  const first = new Float32Array(32_000).fill(1);
+  const first = new Float32Array(32_000).fill(0.25);
   const second = new Float32Array(32_000).fill(0.5);
   const result = renderCrossfadePcm([first],[second],8000,1);
   assert.equal(result.channels.length,1);
   assert.equal(result.channels[0].length,56_000);
   assert.equal(result.durationSeconds,7);
-  assert.ok(Math.abs(result.channels[0][24_000]-1)<1e-6);
-  assert.ok(Math.abs(result.channels[0][31_999]-0.5)<1e-6);
-  assert.equal(result.channels[0][0],1);
-  assert.equal(result.channels[0][55_999],0.5);
+  assert.ok(Math.abs(result.channels[0][24_000]-0.5)<1e-6);
+  assert.ok(Math.abs(result.channels[0][31_999]-0.25)<1e-6);
+  assert.equal(result.channels[0][0],0.5);
+  assert.equal(result.channels[0][55_999],0.25);
 });
 
 test('duplicates mono to stereo when the other source is stereo', () => {
@@ -38,4 +38,13 @@ test('rejects output allocations above the mobile-safe bound', () => {
   const first = new Float32Array(4_100_000);
   const second = new Float32Array(4_100_000);
   assert.throws(()=>renderCrossfadePcm([first],[second],8000,12),/mobile-safe/);
+});
+
+test('compensates correlated crossfade peaks to avoid clipping', () => {
+  const first = new Float32Array(32_000).fill(1);
+  const second = new Float32Array(32_000).fill(1);
+  const result = renderCrossfadePcm([first],[second],8000,1);
+  const peak = result.channels[0].reduce((maximum,sample)=>Math.max(maximum,Math.abs(sample)),0);
+  assert.ok(peak <= 1);
+  assert.ok(peak > 0.99);
 });
