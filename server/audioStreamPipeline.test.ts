@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import express from 'express';
 import { createServer, get as httpGet, type IncomingMessage, type ClientRequest } from 'node:http';
@@ -714,3 +714,67 @@ test('real FFmpeg-decoded library master produces non-silent PCM bytes for a con
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+
+for (const format of ['mp3', 'ogg'] as const) {
+  test(`${format.toUpperCase()} encoder retry is cancelled when its listener disconnects`, {
+    timeout: 8_000,
+  }, async () => {
+    let spawnCount = 0;
+    let firstProcessExited!: () => void;
+    const exited = new Promise<void>((resolve) => { firstProcessExited = resolve; });
+    const spawnEncoder = ((...args: Parameters<typeof spawn>) => {
+      spawnCount += 1;
+      const child = spawn(process.execPath, ['-e', 'process.exit(1)'], args[2]);
+      if (spawnCount === 1) child.once('exit', firstProcessExited);
+      return child;
+    }) as typeof spawn;
+    const pipeline = new AudioStreamPipeline(INITIAL_PATCHES, spawnEncoder);
+    const app = express();
+    app.get('/stream', (req, res) => {
+      pipeline.attachHttpStream(
+        'witchhouse',
+        req as unknown as Request,
+        res as unknown as Response,
+        format,
+        'Nocturne Veil',
+        'WitchHouse',
+      );
+    });
+    const server = createServer(app);
+    let client: ClientRequest | undefined;
+    let response: IncomingMessage | undefined;
+
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      assert.ok(address && typeof address !== 'string');
+      const ready = new Promise<IncomingMessage>((resolve, reject) => {
+        client = httpGet({ host: '127.0.0.1', port: address.port, path: '/stream' }, resolve);
+        client.once('error', reject);
+      });
+      response = await ready;
+      assert.equal(response.statusCode, 200);
+      assert.equal(spawnCount, 1);
+
+      await Promise.race([
+        exited,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('injected encoder did not exit')), 2_000)),
+      ]);
+      client.destroy();
+      response.destroy();
+
+      // The failed process schedules its first retry after one second. Closing
+      // the listener must cancel that timer for both shared MP3 and per-client OGG.
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+      assert.equal(spawnCount, 1, 'disconnect must prevent a replacement encoder from spawning');
+      assert.equal(pipeline.getTotalHttpListeners(), 0, 'disconnected listener must be removed');
+    } finally {
+      client?.destroy();
+      response?.destroy();
+      pipeline.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+}
