@@ -83,3 +83,30 @@ test('stopAndWait reports a shutdown deadline without claiming drain', async () 
   await pause(10);
   assert.deepEqual(supervisor.activeStations(), []);
 });
+
+
+test('supervisor isolates worker and telemetry callback faults then retries on the next poll', async () => {
+  let calls = 0;
+  let errors = 0;
+  let results = 0;
+  const worker = {
+    runOnce: async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('transient worker fault');
+      return { status: 'idle' as const };
+    },
+  };
+  const supervisor = new BroadcastPlaybackSupervisor({
+    workers: { wave: worker as never },
+    pollIntervalMs: 250,
+    onError: () => { errors += 1; throw new Error('telemetry sink fault'); },
+    onResult: () => { results += 1; },
+  });
+  supervisor.start();
+  await pause(320);
+  supervisor.stop();
+  assert.equal(calls, 2);
+  assert.equal(errors, 1);
+  assert.equal(results, 1);
+  assert.deepEqual(supervisor.activeStations(), []);
+});
