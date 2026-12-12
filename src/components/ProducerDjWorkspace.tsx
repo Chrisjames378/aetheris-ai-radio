@@ -58,6 +58,11 @@ export function ProducerDjWorkspace() {
 
   const advance = () => {
     if (!project) return;
+    const gateId = project.stage === 'concept' ? null : project.stage === 'ready' ? null : project.stage;
+    if (gateId && gateId in Object.fromEntries(PRODUCER_QUALITY_GATES.map((gate) => [gate.id, true]))) {
+      const gate = evaluateProducerGate(gateId as (typeof PRODUCER_QUALITY_GATES)[number]['id'], evidence[gateId] ?? []);
+      if (!gate.passed) { setNotice('Complete and verify the required quality evidence for this stage before advancing.'); return; }
+    }
     try {
       setProject(advanceProducerStage(project, project.revision, Date.now()));
       setNotice('Production stage advanced.');
