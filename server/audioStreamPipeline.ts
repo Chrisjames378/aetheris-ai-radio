@@ -939,8 +939,10 @@ class StationStreamChannel {
         this.oggClients.delete(oggClient);
         continue;
       }
-      if (oggClient.proc.stdin.writableLength < MAX_CLIENT_QUEUE_BYTES) {
-        oggClient.proc.stdin.write(pcm);
+      const encoder = oggClient.proc;
+      if (!encoder || !encoder.stdin.writable) continue;
+      if (encoder.stdin.writableLength < MAX_CLIENT_QUEUE_BYTES) {
+        encoder.stdin.write(pcm);
       } else {
         this.skippedEncoderInputBlocks += 1;
       }
