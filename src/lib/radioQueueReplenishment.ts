@@ -1,5 +1,5 @@
 import { listMusicTracks, type MusicTrack } from './musicLibrary';
-import type { LocalDjTrack } from './localDjPlayback';
+import type { LocalDjPlaybackSnapshot, LocalDjTrack } from './localDjPlayback';
 
 export interface BroadcastQueueOptions {
   genre?: string;
@@ -95,15 +95,20 @@ export class BroadcastQueueReplenisher {
     return [...this.recentTrackIds];
   }
 
-  async replenish(currentQueueTrackIds: readonly string[] = []): Promise<BroadcastQueueBatch> {
+  async replenish(currentQueueTrackIds: readonly string[] = [], maxTracksOverride?: number): Promise<BroadcastQueueBatch> {
     if (this.pending) return this.pending;
     const recent = this.historyLimit === 0 ? [] : this.recentTrackIds.slice(-this.historyLimit);
     const excluded = [...new Set([...recent, ...currentQueueTrackIds])];
     const task = (async () => {
       const libraryTracks = await this.loadTracks();
+      const configuredMax = this.options.maxTracks ?? MAX_QUEUE_TRACKS;
+      const maxTracks = maxTracksOverride === undefined ? configuredMax : Math.min(configuredMax, maxTracksOverride);
+      if (!Number.isInteger(maxTracks) || maxTracks < 1 || maxTracks > MAX_QUEUE_TRACKS) {
+        throw new Error('Requested replenishment capacity must be between one and eight tracks.');
+      }
       const tracks = selectBroadcastQueueTracks(libraryTracks, {
         genre: this.options.genre,
-        maxTracks: this.options.maxTracks,
+        maxTracks,
         excludeTrackIds: excluded,
       });
       return {
@@ -122,5 +127,118 @@ export class BroadcastQueueReplenisher {
 
   resetHistory(): void {
     this.recentTrackIds = [];
+  }
+}
+
+
+export interface BroadcastQueuePlaybackTarget {
+  appendTracks(tracks: readonly LocalDjTrack[], overlapSeconds?: number, matchLevels?: boolean): Promise<void>;
+  getQueuedTrackIds(): string[];
+  subscribe(listener: (snapshot: LocalDjPlaybackSnapshot) => void): () => void;
+}
+
+export interface AutomaticBroadcastQueueControllerOptions {
+  lowWaterMark?: number;
+  targetQueueSize?: number;
+  overlapSeconds?: number;
+  matchLevels?: boolean;
+  onStatus?: (status: AutomaticBroadcastQueueStatus) => void;
+}
+
+export interface AutomaticBroadcastQueueStatus {
+  state: 'idle' | 'checking' | 'appended' | 'exhausted' | 'error' | 'disposed';
+  appendedCount: number;
+  message: string;
+  error?: string;
+}
+
+/**
+ * Keeps an active local DJ queue topped up from rights-cleared library masters.
+ * The host must create this controller only for an explicitly enabled broadcast.
+ */
+export class AutomaticBroadcastQueueController {
+  private unsubscribe: (() => void) | null = null;
+  private inFlight = false;
+  private disposed = false;
+  private exhausted = false;
+  private lastPlayedTrackId: string | null = null;
+  private status: AutomaticBroadcastQueueStatus = { state: 'idle', appendedCount: 0, message: 'Automatic queue controller ready.' };
+  private readonly lowWaterMark: number;
+  private readonly targetQueueSize: number;
+  private readonly overlapSeconds: number;
+  private readonly matchLevels: boolean;
+
+  constructor(
+    private readonly playback: BroadcastQueuePlaybackTarget,
+    private readonly replenisher: BroadcastQueueReplenisher,
+    options: AutomaticBroadcastQueueControllerOptions = {},
+  ) {
+    this.lowWaterMark = options.lowWaterMark ?? 2;
+    this.targetQueueSize = options.targetQueueSize ?? MAX_QUEUE_TRACKS;
+    this.overlapSeconds = options.overlapSeconds ?? 5;
+    this.matchLevels = options.matchLevels ?? true;
+    if (!Number.isInteger(this.lowWaterMark) || this.lowWaterMark < 0 || this.lowWaterMark >= MAX_QUEUE_TRACKS) {
+      throw new Error('Automatic queue low-water mark must be between zero and seven.');
+    }
+    if (!Number.isInteger(this.targetQueueSize) || this.targetQueueSize < 1 || this.targetQueueSize > MAX_QUEUE_TRACKS || this.targetQueueSize <= this.lowWaterMark) {
+      throw new Error('Automatic queue target must be between one and eight and above the low-water mark.');
+    }
+    if (!Number.isFinite(this.overlapSeconds) || this.overlapSeconds < 0 || this.overlapSeconds > 12) {
+      throw new Error('Automatic queue crossfade must be between zero and twelve seconds.');
+    }
+    this.onStatus = options.onStatus;
+    this.unsubscribe = this.playback.subscribe((snapshot) => { void this.handleSnapshot(snapshot); });
+  }
+
+  private readonly onStatus?: (status: AutomaticBroadcastQueueStatus) => void;
+
+  getStatus(): AutomaticBroadcastQueueStatus { return { ...this.status }; }
+
+  private setStatus(status: AutomaticBroadcastQueueStatus): void {
+    this.status = status;
+    this.onStatus?.(this.getStatus());
+  }
+
+  private async handleSnapshot(snapshot: LocalDjPlaybackSnapshot): Promise<void> {
+    if (this.disposed) return;
+    if (snapshot.currentTrackId && snapshot.currentTrackId !== this.lastPlayedTrackId) {
+      this.lastPlayedTrackId = snapshot.currentTrackId;
+      this.replenisher.recordPlayed(snapshot.currentTrackId);
+    }
+    if (snapshot.status !== 'playing' || this.inFlight || this.exhausted || snapshot.trackCount > this.lowWaterMark) return;
+    const queuedIds = this.playback.getQueuedTrackIds();
+    const capacity = Math.min(this.targetQueueSize - queuedIds.length, MAX_QUEUE_TRACKS - queuedIds.length);
+    if (capacity < 1) return;
+    this.inFlight = true;
+    this.setStatus({ state: 'checking', appendedCount: 0, message: 'Finding the next rights-cleared tracks…' });
+    try {
+      const batch = await this.replenisher.replenish(queuedIds, capacity);
+      if (this.disposed) return;
+      if (!batch.tracks.length) {
+        this.exhausted = true;
+        this.setStatus({ state: 'exhausted', appendedCount: 0, message: 'No eligible new tracks are available. Radio queue needs more approved masters.' });
+        return;
+      }
+      await this.playback.appendTracks(batch.tracks, this.overlapSeconds, this.matchLevels);
+      if (this.disposed) return;
+      this.setStatus({ state: 'appended', appendedCount: batch.tracks.length, message: `Added ${batch.tracks.length} track(s) to the live queue.` });
+    } catch (error) {
+      if (!this.disposed) this.setStatus({
+        state: 'error',
+        appendedCount: 0,
+        message: 'Automatic queue replenishment failed; current playback was not reported as extended.',
+        error: error instanceof Error ? error.message : 'Unknown queue replenishment error.',
+      });
+    } finally {
+      this.inFlight = false;
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    this.setStatus({ state: 'disposed', appendedCount: 0, message: 'Automatic queue controller stopped.' });
   }
 }
