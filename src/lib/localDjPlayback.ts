@@ -127,7 +127,10 @@ export class LocalDjPlaybackEngine {
   private timer: ReturnType<typeof setInterval> | null = null;
   private baseTime = 0;
   private schedule: LocalDjScheduleEntry[] = [];
-  private tracks: LocalDjTrack[] = [];\n  private decodedSampleCount = 0;\n  private decodedSampleCounts: number[] = [];\n  private appendInProgress = false;
+  private tracks: LocalDjTrack[] = [];
+  private decodedSampleCount = 0;
+  private decodedSampleCounts: number[] = [];
+  private appendInProgress = false;
   private callback: PlaybackCallback;
   private snapshot: LocalDjPlaybackSnapshot = {
     status: 'idle', currentTrackId: null, currentTrackTitle: null,
@@ -172,7 +175,9 @@ export class LocalDjPlaybackEngine {
         return calculatePlaybackRmsGain(Array.from({ length: buffer.numberOfChannels }, (_, channel) => buffer.getChannelData(channel)));
       });
       const schedule = buildLocalDjSchedule(decoded.map((buffer, index) => ({ id: tracks[index].id, durationSeconds: buffer.duration, gain: gains[index] })), overlapSeconds);
-      this.decodedSampleCount = totalSamples;\n      this.decodedSampleCounts = decoded.map((buffer) => buffer.length * buffer.numberOfChannels);\n      const baseTime = context.currentTime + 0.15;
+      this.decodedSampleCount = totalSamples;
+      this.decodedSampleCounts = decoded.map((buffer) => buffer.length * buffer.numberOfChannels);
+      const baseTime = context.currentTime + 0.15;
       const masterGain = context.createGain();
       masterGain.gain.setValueAtTime(1, baseTime);
       const outputGain = context.createGain();
@@ -221,7 +226,8 @@ export class LocalDjPlaybackEngine {
       };
       context.addEventListener('statechange', this.contextStateHandler);
       this.timer = setInterval(() => this.updatePosition(baseTime), 250);
-      for (const source of this.sources) this.attachSourceCleanupHandler(source, context);\n      this.attachFinalSourceHandler(this.sources[this.sources.length - 1], context);
+      for (const source of this.sources) this.attachSourceCleanupHandler(source, context);
+      this.attachFinalSourceHandler(this.sources[this.sources.length - 1], context);
     } catch (error) {
       await this.stop();
       this.emit({ status: 'error', message: error instanceof Error ? error.message : 'Could not start local DJ playback.' });
