@@ -148,10 +148,15 @@ export function buildLyriaPrompt(request: LyriaTrackRequest): string {
 }
 
 function getAudioBlock(result: LyriaInteractionResult) {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return null;
   if (result.output_audio?.data) return result.output_audio;
-  for (const step of result.steps ?? []) {
+  if (!Array.isArray(result.steps)) return null;
+  for (const step of result.steps) {
+    if (!step || typeof step !== 'object' || Array.isArray(step)) continue;
     if (step.type !== 'model_output') continue;
-    for (const block of step.content ?? []) {
+    if (!Array.isArray(step.content)) continue;
+    for (const block of step.content) {
+      if (!block || typeof block !== 'object' || Array.isArray(block)) continue;
       if (block.type === 'audio' && block.data) return block;
     }
   }
@@ -159,10 +164,12 @@ function getAudioBlock(result: LyriaInteractionResult) {
 }
 
 function readGeneratedText(result: LyriaInteractionResult): string {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return '';
   if (typeof result.output_text === 'string' && result.output_text.trim()) {
     return result.output_text.trim().slice(0, 12_000);
   }
-  return (result.steps ?? [])
+  return (Array.isArray(result.steps) ? result.steps : [])
+    .filter((step) => Boolean(step && typeof step === 'object' && !Array.isArray(step)))
     .filter((step) => step.type === 'model_output')
     .flatMap((step) => step.content ?? [])
     .filter((block) => block.type === 'text' && typeof block.text === 'string')
@@ -220,7 +227,13 @@ export async function generateLyriaTrack(
   if (!audio?.data) {
     throw new MusicGenerationError('The music provider returned no audio. No track was created.', 502, 'audio_missing');
   }
+  if (typeof audio.data !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(audio.data)) {
+    throw new MusicGenerationError('The provider audio payload is not valid Base64.', 502, 'audio_invalid');
+  }
   const audioBuffer = Buffer.from(audio.data, 'base64');
+  if (audioBuffer.toString('base64') !== audio.data) {
+    throw new MusicGenerationError('The provider audio payload is not valid Base64.', 502, 'audio_invalid');
+  }
   if (!audioBuffer.length || audioBuffer.length > MAX_AUDIO_BYTES) {
     throw new MusicGenerationError('The provider audio payload is empty or exceeds the 40 MiB response limit.', 502, 'audio_invalid');
   }

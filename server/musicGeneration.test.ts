@@ -141,6 +141,51 @@ test('malformed provider WAV and MP3 payloads are rejected', async () => {
   );
 });
 
+test('malformed response objects, malformed steps, invalid base64, and MIME mismatches are safe typed errors', async () => {
+  await assertRejectsMusicError(
+    () => generateLyriaTrack(validRequest(), { enabled: true, createInteraction: async () => null as never }),
+    'audio_missing'
+  );
+  await assertRejectsMusicError(
+    () => generateLyriaTrack(validRequest(), {
+      enabled: true,
+      createInteraction: async () => ({ steps: [{ type: 'model_output', content: 'invalid' }] } as never),
+    }),
+    'audio_missing'
+  );
+  await assertRejectsMusicError(
+    () => generateLyriaTrack(validRequest(), {
+      enabled: true,
+      createInteraction: async () => ({ output_audio: { data: 'not-base64!' } }),
+    }),
+    'audio_invalid'
+  );
+  await assertRejectsMusicError(
+    () => generateLyriaTrack(validRequest(), {
+      enabled: true,
+      createInteraction: async () => ({
+        output_audio: { data: Buffer.from('RIFF\u0000\u0000\u0000\u0000WAVE').toString('base64'), mime_type: 'audio/mp3' },
+      }),
+    }),
+    'audio_format_mismatch'
+  );
+});
+
+test('audio in a model-output step is extracted and text remains separate', async () => {
+  const audioBase64 = Buffer.from('RIFF\u0000\u0000\u0000\u0000WAVEfmt ', 'ascii').toString('base64');
+  const result = await generateLyriaTrack(validRequest(), {
+    enabled: true,
+    createInteraction: async () => ({
+      steps: [{ type: 'model_output', content: [
+        { type: 'audio', data: audioBase64, mime_type: 'audio/wav' },
+        { type: 'text', text: 'separate generated lyric' },
+      ] }],
+    }),
+  });
+  assert.equal(result.audioBase64, audioBase64);
+  assert.equal(result.generatedText, 'separate generated lyric');
+});
+
 test('provider failures are sanitized and are not retried as another model or text task', async () => {
   let calls = 0;
   await assertRejectsMusicError(
@@ -148,10 +193,22 @@ test('provider failures are sanitized and are not retried as another model or te
       enabled: true,
       createInteraction: async () => {
         calls += 1;
-        throw new Error('private provider detail');
+        throw new Error('private provider detail secret-sentinel');
       },
     }),
     'provider_failed'
   );
   assert.equal(calls, 1);
+  await assertRejectsMusicError(
+    () => generateLyriaTrack(validRequest(), {
+      enabled: true,
+      createInteraction: async () => { throw new Error('private provider detail secret-sentinel'); },
+    }).catch((error: unknown) => {
+      assert.ok(error instanceof MusicGenerationError);
+      assert.equal(error.message.includes('secret-sentinel'), false);
+      assert.equal(error.message.includes('private provider detail'), false);
+      throw error;
+    }),
+    'provider_failed'
+  );
 });
