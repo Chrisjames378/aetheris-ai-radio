@@ -48,7 +48,7 @@ test('decoder streams bounded PCM output and resolves only after FFmpeg exits su
   const { EventEmitter } = await import('node:events');
   const { PassThrough } = await import('node:stream');
   const spawnProcess = (() => {
-    const child = new EventEmitter() as EventEmitter & {
+    const child = new EventEmitter() as import('node:events').EventEmitter & {
       stdin: InstanceType<typeof PassThrough>;
       stdout: InstanceType<typeof PassThrough>;
       stderr: InstanceType<typeof PassThrough>;
@@ -80,7 +80,7 @@ test('decoder rejects a non-zero FFmpeg exit and kills timed-out processes', asy
   const { EventEmitter } = await import('node:events');
   const { PassThrough } = await import('node:stream');
   const makeChild = () => {
-    const child = new EventEmitter() as EventEmitter & {
+    const child = new EventEmitter() as import('node:events').EventEmitter & {
       stdin: InstanceType<typeof PassThrough>;
       stdout: InstanceType<typeof PassThrough>;
       stderr: InstanceType<typeof PassThrough>;
