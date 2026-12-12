@@ -46,6 +46,9 @@ jobs:
       - name: Server broadcast reliability tests
         run: bun run testBroadcastReliability
 
+      - name: Broadcast queue replenishment tests
+        run: bun run testBroadcastQueueReplenishment
+
       - name: Producer workflow tests
         run: bun run testProducerWorkflow
 
