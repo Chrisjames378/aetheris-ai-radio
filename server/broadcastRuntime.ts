@@ -4,7 +4,7 @@ import { INITIAL_PATCHES } from './collectiveRegistry.ts';
 import { FileBroadcastAssetStore, FileBroadcastStationQueue } from './broadcastDurableAdapters.ts';
 import { createFirebaseIdTokenVerifier, type FirebaseTokenVerifierOptions } from './firebaseIdToken.ts';
 import type { BroadcastIngestDependencies } from './broadcastLibraryIngest.ts';
-import { BroadcastPlaybackWorker } from './broadcastPlaybackWorker.ts';
+import { BroadcastPlaybackWorker, type BroadcastPlaybackWorkerDependencies } from './broadcastPlaybackWorker.ts';
 import { BroadcastPlaybackSupervisor } from './broadcastPlaybackSupervisor.ts';
 import { BroadcastPlaybackService } from './broadcastPlaybackService.ts';
 import type { BroadcastUploadRouteOptions } from './broadcastUploadRouter.ts';
@@ -15,7 +15,7 @@ export interface BroadcastRuntimeOptions {
   firebase: FirebaseTokenVerifierOptions;
   authorizeStation: BroadcastIngestDependencies['authorize'];
   pipeline: ConstructorParameters<typeof BroadcastPlaybackWorker>[0]['pipeline'];
-  onWorkerError?: (stationId: StationGenre, error: unknown) => void;
+  onWorkerError?: (stationId: StationGenre, error: unknown) => void;\n  /** Optional decoder injection for deterministic integration tests. Production defaults to FFmpeg. */\n  decode?: BroadcastPlaybackWorkerDependencies['decode'];
 }
 
 /**
@@ -40,7 +40,7 @@ export function createBroadcastRuntime(options: BroadcastRuntimeOptions) {
   const verifyToken = createFirebaseIdTokenVerifier(options.firebase);
   const workers: Partial<Record<StationGenre, BroadcastPlaybackWorker>> = {};
   for (const stationId of Object.keys(INITIAL_PATCHES) as StationGenre[]) {
-    workers[stationId] = new BroadcastPlaybackWorker({ store, queue, pipeline: options.pipeline });
+    workers[stationId] = new BroadcastPlaybackWorker({ store, queue, pipeline: options.pipeline, decode: options.decode });
   }
   const supervisor = new BroadcastPlaybackSupervisor({
     workers,
@@ -59,5 +59,5 @@ export function createBroadcastRuntime(options: BroadcastRuntimeOptions) {
       stationQueue: queue,
     },
   };
-  return { upload, playbackService, store, queue, supervisor };
+  return { upload, playbackService, store, queue, supervisor, workers };
 }
