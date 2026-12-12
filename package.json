@@ -18,7 +18,8 @@
     "testAudioProcessing": "tsx --test tests/audioProcessing.test.ts",
     "testAudioCrossfade": "tsx --test tests/audioCrossfade.test.ts",
     "testDjQueue": "tsx --test tests/automaticDjQueue.test.ts",
-    "testLocalDjPlayback": "tsx --test tests/localDjPlayback.test.ts"
+    "testLocalDjPlayback": "tsx --test tests/localDjPlayback.test.ts",
+    "testAudioMastering": "tsx --test tests/audioMastering.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
