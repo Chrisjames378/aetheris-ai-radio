@@ -153,7 +153,24 @@ export function LiveBroadcastView({
     []
   );
 
+  const stationIds = [
+    ...STATION_ORDER.filter((id) => Boolean(collective.stations[id])),
+    ...Object.keys(collective.stations)
+      .filter((id) => !STATION_ORDER.includes(id))
+      .sort(),
+  ];
+  const stationCapacity = collective.stationCapacity;
   const station = collective.stations[activeStationId];
+  if (!station) {
+    return (
+      <section className="space-y-4" aria-label="Live radio station status">
+        <div role="alert" className="rounded-lg border border-amber-400/25 bg-[#111419]/75 p-4 text-sm text-[#D1D5DB]">No active station is available. The live station list may still be loading or the server state may be incomplete.</div>
+        <div role="status" className="rounded-lg border border-white/8 bg-[#111419]/75 p-4 text-sm text-[#9AA4B2]">
+          Station capacity: {stationCapacity ? `${stationCapacity.current}/${stationCapacity.total}` : 'unavailable'}
+        </div>
+      </section>
+    );
+  }
   const patch = station.currentPatch;
   const trackVotes = station.currentTrackVotes ?? { up: 0, down: 0 };
   const trackVoteChoice = userVotes[`track:${patch.id}`];
@@ -208,8 +225,17 @@ export function LiveBroadcastView({
 
       {/* Station Channel Switcher */}
       <section aria-label="Live radio stations">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/8 bg-[#111419]/75 px-4 py-3 text-sm">
+          {stationCapacity ? <div className="font-medium text-[#F1F3F5]" aria-live="polite">
+            Station capacity: <span className="font-mono tabular-nums text-amber-400">{stationCapacity.current}/{stationCapacity.total}</span>
+            <span className="ml-2 text-xs text-[#8B949E]">{Math.max(0, stationCapacity.total - stationCapacity.current)} founding slots available</span>
+          </div> : <div role="status" className="text-sm text-[#9AA4B2]">Station capacity unavailable; waiting for server state.</div>}
+          {stationCapacity && <div className="text-xs text-[#8B949E]">
+            {stationCapacity.core} core + up to {stationCapacity.autonomous} AI-founded stations. Founding a station uses AI model calls.
+          </div>}
+        </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {STATION_ORDER.map((id) => {
+          {stationIds.map((id) => {
             const st = collective.stations[id];
             const selected = id === activeStationId;
             return (

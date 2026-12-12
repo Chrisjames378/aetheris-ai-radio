@@ -350,6 +350,17 @@ export default function App() {
           };
         }
 
+        if (event.type === 'station:founded') {
+          const { station: newStation, stationMemory, stationCapacity, totalCyclesCompleted } = event.payload;
+          return {
+            ...prev,
+            stations: { ...prev.stations, [newStation.id]: newStation },
+            stationMemory: { ...prev.stationMemory, [newStation.id]: stationMemory },
+            stationCapacity,
+            totalCyclesCompleted,
+          };
+        }
+
         if (event.type === 'station:patch_updated') {
           const {
             stationId,

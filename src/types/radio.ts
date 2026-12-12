@@ -6,6 +6,13 @@ export type CoreStationGenre =
 
 export type StationGenre = string;
 
+export interface StationCapacitySnapshot {
+  current: number;
+  core: number;
+  autonomous: number;
+  total: number;
+}
+
 export interface StationGenreSpec {
   bpmRange: [number, number];
   swingRange: [number, number];
@@ -479,6 +486,7 @@ export interface CollectiveStateSnapshot {
   totalCyclesCompleted: number;
   activeTaskForceIds: string[];
   stations: Record<StationGenre, StationState>;
+  stationCapacity: StationCapacitySnapshot;
   evolutionLog: EvolutionLogEntry[];
   schedule: ScheduledBroadcastSegment[];
   stationMemory: Record<StationGenre, StationMemory>;
@@ -601,6 +609,7 @@ export type ServerWsEvent =
       payload: {
         station: StationState;
         stationMemory: StationMemory;
+        stationCapacity: StationCapacitySnapshot;
         totalCyclesCompleted: number;
         evolutionLogEntry?: EvolutionLogEntry;
       };
