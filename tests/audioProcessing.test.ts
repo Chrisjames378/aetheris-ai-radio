@@ -31,3 +31,9 @@ test('encodes valid PCM WAV header and payload', async () => {
   assert.equal(view.getUint32(24,true),44100);
   assert.equal(view.getUint32(40,true),6);
 });
+
+test('uses global gain compensation to preserve waveform dynamics without clipping', () => {
+  const result = processPcmAudio([Float32Array.from([0.25,0.5])],48000,{gainDb:12,fadeInSeconds:0,fadeOutSeconds:0});
+  assert.equal(result.channels[0][1],1);
+  assert.equal(result.channels[0][0],0.5);
+});
