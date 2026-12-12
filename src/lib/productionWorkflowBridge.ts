@@ -1,9 +1,11 @@
 import { createProducerProject, type ProducerBrief, type ProducerProject } from './producerWorkflow';
+import type { ProducerGateEvidence, ProducerGateId } from './producerQualityGates';
 
 export interface ProductionLink {
   projectId: string;
   producer: ProducerProject;
   trackIds: string[];
+  evidence: Partial<Record<ProducerGateId, ProducerGateEvidence[]>>;
   updatedAt: number;
 }
 
@@ -26,7 +28,7 @@ export function loadProductionLink(projectId: string, storage: Pick<Storage, 'ge
   const value = readAll(storage)[projectId];
   if (!value) return null;
   if (!isRecord(value) || value.projectId !== projectId || !isRecord(value.producer) ||
-      !Array.isArray(value.trackIds) || !value.trackIds.every((id) => typeof id === 'string')) {
+      !Array.isArray(value.trackIds) || !value.trackIds.every((id) => typeof id === 'string') || !isRecord(value.evidence)) {
     throw new Error('The saved production link is invalid; it was not overwritten.');
   }
   return value;
@@ -34,7 +36,7 @@ export function loadProductionLink(projectId: string, storage: Pick<Storage, 'ge
 
 export function saveProductionLink(link: ProductionLink, storage: Pick<Storage, 'getItem' | 'setItem'> = window.localStorage): void {
   if (!link.projectId.trim() || link.producer.id !== link.projectId ||
-      !Array.isArray(link.trackIds) || !link.trackIds.every((id) => typeof id === 'string')) {
+      !Array.isArray(link.trackIds) || !link.trackIds.every((id) => typeof id === 'string') || !isRecord(link.evidence)) {
     throw new Error('Production link failed validation.');
   }
   const all = readAll(storage);
@@ -48,7 +50,7 @@ export function saveProductionLink(link: ProductionLink, storage: Pick<Storage, 
 
 export function createProductionLink(projectId: string, brief: ProducerBrief, at = Date.now()): ProductionLink {
   const producer = createProducerProject({ id: projectId, brief, createdAt: at });
-  return { projectId, producer, trackIds: [], updatedAt: at };
+  return { projectId, producer, trackIds: [], evidence: {}, updatedAt: at };
 }
 
 export function attachTrackToProduction(link: ProductionLink, trackId: string): ProductionLink {
