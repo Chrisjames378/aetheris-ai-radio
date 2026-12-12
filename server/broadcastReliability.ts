@@ -321,3 +321,17 @@ export function updateStationSilenceMonitor(
     sustainedSilence: audibleBlocks >= clearAfter ? false : state.sustainedSilence,
   };
 }
+
+
+/** Recover a silent station only after the sustained threshold, with listeners, once per episode. */
+export function shouldRecoverSilentStation(
+  sustainedSilence: boolean,
+  listenerCount: number,
+  alreadyAttemptedThisEpisode: boolean,
+): boolean {
+  if (typeof sustainedSilence !== 'boolean' || typeof alreadyAttemptedThisEpisode !== 'boolean'
+    || !Number.isInteger(listenerCount) || listenerCount < 0) {
+    throw new Error('Invalid sustained-silence recovery inputs.');
+  }
+  return sustainedSilence && listenerCount > 0 && !alreadyAttemptedThisEpisode;
+}
