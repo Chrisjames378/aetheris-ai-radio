@@ -1,8 +1,5 @@
 import type { RequestHandler } from 'express';
-import {
-  FirebaseTokenVerificationError,
-  type FirebasePrincipal,
-} from './firebaseIdToken.ts';
+import type { FirebasePrincipal } from './firebaseIdToken.ts';
 
 export interface FirebaseAuthenticatedLocals {
   firebasePrincipal?: FirebasePrincipal;
@@ -29,12 +26,15 @@ export function createFirebaseAuthMiddleware(
 
     try {
       const principal = await verifyToken(match[1]);
+      if (!principal || typeof principal.uid !== 'string' || !principal.uid.trim() || principal.uid.length > 128) {
+        res.setHeader('WWW-Authenticate', 'Bearer error="invalid_token"');
+        res.status(401).json({ error: 'Firebase authentication failed.', code: 'invalid_token' });
+        return;
+      }
       res.locals.firebasePrincipal = principal;
       next();
-    } catch (error) {
-      if (!(error instanceof FirebaseTokenVerificationError)) {
-        // Do not leak verifier internals or token material to callers.
-      }
+    } catch {
+      // Never expose verifier internals or token material to callers.
       res.setHeader('WWW-Authenticate', 'Bearer error="invalid_token"');
       res.status(401).json({ error: 'Firebase authentication failed.', code: 'invalid_token' });
     }
