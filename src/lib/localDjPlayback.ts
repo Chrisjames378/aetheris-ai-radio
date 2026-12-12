@@ -355,6 +355,8 @@ export class LocalDjPlaybackEngine {
         this.sources.push(source);
         this.gains.push(gainNode);
         this.tracks.push(tracks[index]);
+        this.decodedSampleCounts.push(buffer.length * buffer.numberOfChannels);
+        this.attachSourceCleanupHandler(source, context);
         outgoingGain = gainNode;
       });
       this.schedule.push(...appendedSchedule);
@@ -391,6 +393,7 @@ export class LocalDjPlaybackEngine {
     this.context = null;
     this.schedule = [];
     this.tracks = [];
+    this.decodedSampleCounts = [];
     this.decodedSampleCount = 0;
     if (context.state !== 'closed') await context.close().catch(() => undefined);
   }
@@ -448,6 +451,7 @@ export class LocalDjPlaybackEngine {
     this.outputGain = null;
     this.schedule = [];
     this.tracks = [];
+    this.decodedSampleCounts = [];
     this.decodedSampleCount = 0;
     const context = this.context;
     if (context && this.contextStateHandler) context.removeEventListener('statechange', this.contextStateHandler);
