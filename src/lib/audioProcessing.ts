@@ -30,7 +30,10 @@ export function processPcmAudio(
       options.fadeInSeconds + options.fadeOutSeconds > duration) {
     throw new Error('Fade durations must be non-negative and fit inside the track.');
   }
-  const gain = 10 ** (options.gainDb / 20);
+  const requestedGain = 10 ** (options.gainDb / 20);
+  const sourcePeak = inputChannels.reduce((peak, channel) =>
+    channel.reduce((maximum, sample) => Math.max(maximum, Math.abs(Number.isFinite(sample) ? sample : 0)), peak), 0);
+  const gain = sourcePeak > 0 ? Math.min(requestedGain, 1 / sourcePeak) : requestedGain;
   const fadeInFrames = Math.round(options.fadeInSeconds * sampleRate);
   const fadeOutFrames = Math.round(options.fadeOutSeconds * sampleRate);
   const output = inputChannels.map((source) => {
