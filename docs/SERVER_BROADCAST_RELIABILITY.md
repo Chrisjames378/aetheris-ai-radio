@@ -45,3 +45,11 @@ The existing `GET /api/streams/status` response now includes a `pipeline` object
 - scheduler tick count, missed-deadline count, last tick timestamp and maximum observed scheduling lag.
 
 These are operational observations, not proof of listener-side audibility or uninterrupted delivery. The endpoint remains read-only; no new restart or deployment control is exposed.
+
+
+## Station render fault isolation
+
+- The shared scheduler catches render exceptions per station rather than allowing one station's tick to abort the scheduler loop or prevent other stations from rendering.
+- Per-station render health records total failures, consecutive failures, last failure time and a bounded error message. Repeated identical fault logs are rate-limited to one per 30 seconds per station.
+- A successful subsequent render clears the consecutive-failure count and current error while preserving historical failure totals.
+- This is fault containment, not automatic repair of a broken synthesizer. A station that continues to throw is retried on later scheduler ticks; a future controlled recovery layer should decide whether to reset/recreate that station's synth state.
