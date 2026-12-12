@@ -54,7 +54,7 @@ export class BroadcastPlaybackWorker {
       const stored = await this.deps.store.getAsset(claimed.ownerId, stationId, claimed.assetId);
       if (!stored) throw new Error('Queued broadcast asset is missing.');
       const asset = stored.asset;
-      if (asset.assetId !== claimed.assetId || asset.ownerId !== claimed.ownerId ||
+      if (claimed.stationId !== stationId || asset.assetId !== claimed.assetId || asset.ownerId !== claimed.ownerId ||
           asset.stationId !== stationId || asset.rights.confirmedBy !== asset.ownerId ||
           !['approved', 'on_air'].includes(asset.rights.status) ||
           !['broadcast', 'commercial'].includes(asset.rights.usagePermission)) {
@@ -74,9 +74,23 @@ export class BroadcastPlaybackWorker {
       return { status: 'played', queueId: claimed.queueId, assetId: claimed.assetId, decodedBytes: pcm.byteLength };
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Unknown playback failure';
-      if (audioQueued) this.deps.pipeline.clearMusicQueue(stationId);
-      await this.deps.queue.fail(stationId, claimed.queueId, 3);
-      return { status: 'failed', queueId: claimed.queueId, assetId: claimed.assetId, reason };
+      const recoveryErrors: string[] = [];
+      if (audioQueued) {
+        try {
+          this.deps.pipeline.clearMusicQueue(stationId);
+        } catch (cleanupError) {
+          recoveryErrors.push(`station queue cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : 'unknown cleanup error'}`);
+        }
+      }
+      try {
+        await this.deps.queue.fail(stationId, claimed.queueId, 3);
+      } catch (queueError) {
+        recoveryErrors.push(`durable retry scheduling failed: ${queueError instanceof Error ? queueError.message : 'unknown queue error'}`);
+      }
+      return {
+        status: 'failed', queueId: claimed.queueId, assetId: claimed.assetId,
+        reason: recoveryErrors.length ? `${reason}; ${recoveryErrors.join('; ')}` : reason,
+      };
     }
   }
 }
