@@ -8,7 +8,7 @@ export interface BroadcastPlaybackServiceOptions {
 
 /** Explicit opt-in lifecycle. Persistence is initialized before workers can claim queue items. */
 export class BroadcastPlaybackService {
-  private startPromise: Promise<void> | null = null;
+  private startPromise: Promise<boolean> | null = null;
   private started = false;
   private stopRequested = false;
 
