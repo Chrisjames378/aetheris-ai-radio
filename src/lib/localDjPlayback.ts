@@ -139,7 +139,7 @@ export class LocalDjPlaybackEngine {
         gainNode.connect(context.destination);
         const entry = schedule[index];
         const start = baseTime + entry.startOffsetSeconds;
-        gainNode.gain.setValueAtTime(index === 0 ? entry.gain : 0, start);
+        gainNode.gain.setValueAtTime(index === 0 || entry.overlapSeconds === 0 ? entry.gain : 0, start);
         if (index > 0 && entry.overlapSeconds > 0) {
           const curve = new Float32Array(64);
           for (let point = 0; point < curve.length; point += 1) curve[point] = Math.sin((point / (curve.length - 1)) * Math.PI * 0.5) * entry.gain;
