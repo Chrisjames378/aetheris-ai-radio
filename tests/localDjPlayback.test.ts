@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLocalDjSchedule, calculatePlaybackRmsGain } from '../src/lib/localDjPlayback.ts';
+import { buildLocalDjSchedule, calculatePlaybackRmsGain, normalizeDjMasterVolume } from '../src/lib/localDjPlayback.ts';
 
 test('schedules continuous playback with bounded equal-power overlap offsets', () => {
   const schedule = buildLocalDjSchedule([
@@ -45,4 +45,11 @@ test('peak protection overrides a requested boost', () => {
   const gain = calculatePlaybackRmsGain([loud]);
   assert.ok(gain < 1);
   assert.ok(0.8 * gain <= 0.950001);
+});
+
+test('master volume is clamped to safe range and rejects non-finite values', () => {
+  assert.equal(normalizeDjMasterVolume(-1),0);
+  assert.equal(normalizeDjMasterVolume(0.45),0.45);
+  assert.equal(normalizeDjMasterVolume(2),1);
+  assert.throws(()=>normalizeDjMasterVolume(Number.NaN));
 });
