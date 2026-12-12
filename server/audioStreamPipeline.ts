@@ -1,5 +1,5 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
-import { calculateBroadcastRetryDelay, decideEncoderRecovery, isCurrentEncoderProcess, shouldHandleEncoderFailure, hasEncoderBeenStable, recordStationRenderOutcome, shouldRecoverStationRender, type StationRenderHealth } from './broadcastReliability.ts';
+import { calculateBroadcastRetryDelay, decideEncoderRecovery, isCurrentEncoderProcess, shouldHandleEncoderFailure, hasEncoderBeenStable, recordStationRenderOutcome, shouldRecoverStationRender, isStationAudioSilent, type StationRenderHealth } from './broadcastReliability.ts';
 import type { Request, Response } from 'express';
 import { normToParamValue } from '../src/audio/automationConfig.ts';
 import {
@@ -1576,6 +1576,7 @@ export class AudioStreamPipeline {
           oggEncoderActive: station.oggEncoderActive,
           rmsDb: station.rmsDb,
           peakDb: station.peakDb,
+          audioSilent: isStationAudioSilent(station.rmsDb),
           delivery: this.channels.get(stationId)?.getDeliveryHealth() ?? null,
           renderHealth: this.stationTickHealth.get(stationId) ?? {
             totalFailures: 0,
