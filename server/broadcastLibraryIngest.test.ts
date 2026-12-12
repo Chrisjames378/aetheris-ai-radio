@@ -39,9 +39,10 @@ function dependencies(options: {
 } = {}) {
   const stored: string[] = [];
   const queued: string[] = [];
+  const idempotencyKeys: string[] = [];
   const deleted: string[] = [];
   return {
-    stored, queued, deleted,
+    stored, queued, deleted, idempotencyKeys,
     deps: {
       authorize: async () => options.authorized ?? true,
       store: {
@@ -52,9 +53,10 @@ function dependencies(options: {
         delete: async (id: string) => { deleted.push(id); options.onDelete?.(id); },
       },
       stationQueue: {
-        enqueue: async (_stationId: string, asset: { assetId: string }) => {
+        enqueue: async (_stationId: string, asset: { assetId: string }, idempotencyKey: string) => {
           if (options.failQueue) throw new Error('queue unavailable');
           queued.push(asset.assetId);
+          idempotencyKeys.push(idempotencyKey);
         },
       },
       now: () => new Date('2026-12-13T00:00:00.000Z'),
@@ -72,6 +74,8 @@ test('ingests a WAV master after station authorization and explicit rights confi
   assert.equal(asset.rights.usagePermission, 'broadcast');
   assert.equal(asset.rights.confirmedBy, 'owner-1');
   assert.equal(asset.sha256.length, 64);
+  assert.equal(asset.idempotencyKey.length, 64);
+  assert.deepEqual(harness.idempotencyKeys, [asset.idempotencyKey]);
   assert.deepEqual(harness.stored, ['asset-fixed-id']);
   assert.deepEqual(harness.queued, ['asset-fixed-id']);
 });
@@ -139,4 +143,20 @@ test('supports OGG and MP3 signatures only with matching MIME types', async () =
   const mp3 = new Uint8Array([0x49, 0x44, 0x33, 0]);
   assert.equal((await ingestBroadcastMaster(input({ bytes: ogg, mimeType: 'audio/ogg' }), harness.deps)).format, 'ogg');
   assert.equal((await ingestBroadcastMaster(input({ bytes: mp3, mimeType: 'audio/mpeg' }), harness.deps)).format, 'mp3');
+});
+
+
+test('broadcast queue idempotency key is stable for retries and changes with content', async () => {
+  const firstHarness = dependencies();
+  const first = await ingestBroadcastMaster(input(), firstHarness.deps);
+  const retryHarness = dependencies();
+  const retry = await ingestBroadcastMaster(input(), retryHarness.deps);
+  assert.equal(first.idempotencyKey, retry.idempotencyKey);
+
+  const changedHarness = dependencies();
+  const changedBytes = wavBytes();
+  changedBytes[4] = 0x7f;
+  const changed = await ingestBroadcastMaster(input({ bytes: changedBytes }), changedHarness.deps);
+  assert.notEqual(first.idempotencyKey, changed.idempotencyKey);
+  assert.equal(changedHarness.idempotencyKeys[0], changed.idempotencyKey);
 });
