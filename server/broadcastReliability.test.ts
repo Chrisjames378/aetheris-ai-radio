@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   calculateBroadcastRetryDelay,
+  decideEncoderRecovery,
   createBroadcastReliabilityState,
   evaluateBroadcastReadiness,
   isBroadcastHeartbeatStale,
@@ -125,4 +126,15 @@ test('encoder output is accepted only from the active, open process', () => {
   assert.equal(isCurrentEncoderProcess(replaced, active), false);
   assert.equal(isCurrentEncoderProcess(active, active, true), false);
   assert.equal(isCurrentEncoderProcess(null, active), false);
+});
+
+
+test('encoder recovery policy retries only for listeners and stops at its limit', () => {
+  assert.equal(decideEncoderRecovery(0, 0), 'no-listeners');
+  assert.equal(decideEncoderRecovery(1, 0), 'retry');
+  assert.equal(decideEncoderRecovery(4, 4), 'retry');
+  assert.equal(decideEncoderRecovery(1, 5), 'exhausted');
+  assert.equal(decideEncoderRecovery(0, 99), 'no-listeners');
+  assert.throws(() => decideEncoderRecovery(-1, 0));
+  assert.throws(() => decideEncoderRecovery(1, -1));
 });
