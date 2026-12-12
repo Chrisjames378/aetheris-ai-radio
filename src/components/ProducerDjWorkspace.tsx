@@ -35,6 +35,13 @@ export function ProducerDjWorkspace() {
 
   const readiness = assessMobileAudioReadiness(mobile);
   const updateBrief = (key: keyof typeof brief, value: string) => setBrief((prev) => ({ ...prev, [key]: value }));
+  const transitionFields: Array<{ label: string; value: string; onChange: (value: string) => void }> = [
+    { label: 'Current duration (s)', value: fromDuration, onChange: setFromDuration },
+    { label: 'Next duration (s)', value: toDuration, onChange: setToDuration },
+    { label: 'Current BPM', value: fromBpm, onChange: setFromBpm },
+    { label: 'Next BPM', value: toBpm, onChange: setToBpm },
+    { label: 'Requested overlap (ms)', value: overlap, onChange: setOverlap },
+  ];
 
   const createProject = () => {
     try {
@@ -105,7 +112,7 @@ export function ProducerDjWorkspace() {
         <section className={panel}>
           <h2 className="text-lg font-semibold text-white">3. AI DJ transition planner</h2>
           <p className="mt-1 text-xs text-[#8995A3]">Calculates a safe overlap proposal. It does not start or mix live audio.</p>
-          <div className="mt-4 grid grid-cols-2 gap-3">{[['Current duration (s)',fromDuration,setFromDuration],['Next duration (s)',toDuration,setToDuration],['Current BPM',fromBpm,setFromBpm],['Next BPM',toBpm,setToBpm],['Requested overlap (ms)',overlap,setOverlap]].map(([name,value,setter])=><label key={name as string} className={label}>{name as string}<input className={field} type="number" value={value as string} onChange={e=>(setter as (v:string)=>void)(e.target.value)} /></label>)}</div>
+          <div className="mt-4 grid grid-cols-2 gap-3">{transitionFields.map((item)=><label key={item.label} className={label}>{item.label}<input className={field} type="number" value={item.value} onChange={e=>item.onChange(e.target.value)} /></label>)}</div>
           {transition ? <div className="mt-4 rounded-lg bg-black/25 p-3"><div className="text-xs text-[#9AA6B2]">Recommended overlap</div><div className="mt-1 text-2xl font-semibold text-amber-200">{(transition.overlapMs/1000).toFixed(1)} seconds</div><p className="mt-1 text-xs text-[#AAB4C0]">BPM difference: {transition.bpmDelta ?? 'unknown'} · overlap is capped by track length and 12 seconds.</p></div> : <p role="alert" className="mt-3 text-xs text-red-300">Enter valid track lengths, BPM values and overlap.</p>}
         </section>
 
