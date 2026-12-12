@@ -84,7 +84,7 @@ export class BroadcastQueueReplenisher {
   recordPlayed(trackId: string): void {
     if (!trackId.trim()) return;
     this.recentTrackIds = [...this.recentTrackIds.filter((id) => id !== trackId), trackId]
-      .slice(-this.historyLimit);
+      .slice(this.historyLimit === 0 ? this.recentTrackIds.length : -this.historyLimit);
   }
 
   getRecentTrackIds(): string[] {
@@ -93,7 +93,7 @@ export class BroadcastQueueReplenisher {
 
   async replenish(currentQueueTrackIds: readonly string[] = []): Promise<BroadcastQueueBatch> {
     if (this.pending) return this.pending;
-    const recent = this.recentTrackIds.slice(-this.historyLimit);
+    const recent = this.historyLimit === 0 ? [] : this.recentTrackIds.slice(-this.historyLimit);
     const excluded = [...new Set([...recent, ...currentQueueTrackIds])];
     const task = (async () => {
       const libraryTracks = await this.loadTracks();
