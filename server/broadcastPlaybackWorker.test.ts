@@ -4,8 +4,9 @@ import { BroadcastPlaybackWorker } from './broadcastPlaybackWorker.ts';
 import type { DurableBroadcastQueueRecord } from './broadcastDurableAdapters.ts';
 import type { BroadcastMasterAsset } from './broadcastLibraryIngest.ts';
 
-function fixture(options: { missing?: boolean; rejectPcm?: boolean } = {}) {
+function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?: boolean } = {}) {
   let idle = true;
+  let clock = 0;
   const claimed: DurableBroadcastQueueRecord = {
     queueId: 'queue-0001', stationId: 'wave', assetId: 'asset-0001', ownerId: 'owner-0001',
     idempotencyKey: 'idempotency-0001', status: 'playing', attempts: 1,
@@ -36,11 +37,13 @@ function fixture(options: { missing?: boolean; rejectPcm?: boolean } = {}) {
         idle = false;
         return true;
       },
-      isMusicQueueIdle: () => idle,
+      isMusicQueueIdle: () => options.neverDrains ? false : idle,
       clearMusicQueue: () => { calls.cleared += 1; idle = true; },
     },
     decode: async () => { calls.decoded += 1; return Buffer.from([0, 0, 0, 0]); },
-    wait: async () => { idle = true; },
+    wait: async () => { idle = true; clock += 1_000; },
+    now: () => clock,
+    playbackTimeoutMs: options.neverDrains ? 1_000 : 360_000,
   });
   return { worker, calls };
 }
@@ -69,6 +72,17 @@ test('playback worker records a rejected station queue handoff as a retryable fa
   const result = await f.worker.runOnce('wave');
   assert.equal(result.status, 'failed');
   assert.equal(f.calls.enqueued, 1);
+  assert.equal(f.calls.complete, 0);
+  assert.equal(f.calls.fail, 1);
+});
+
+
+test('playback worker clears queued PCM and schedules retry when station does not drain', async () => {
+  const f = fixture({ neverDrains: true });
+  const result = await f.worker.runOnce('wave');
+  assert.equal(result.status, 'failed');
+  assert.equal(f.calls.enqueued, 1);
+  assert.equal(f.calls.cleared, 1);
   assert.equal(f.calls.complete, 0);
   assert.equal(f.calls.fail, 1);
 });
