@@ -9,6 +9,7 @@ import {
   isBroadcastHeartbeatStale,
   isCurrentEncoderProcess,
   hasEncoderBeenStable,
+  shouldHandleEncoderFailure,
   reduceBroadcastReliability,
   recordStationRenderOutcome,
 } from './broadcastReliability.ts';
@@ -160,4 +161,12 @@ test('encoder retry budget resets only after sustained healthy runtime', () => {
   assert.equal(hasEncoderBeenStable(1_000, 31_000, 30_000), true);
   assert.throws(() => hasEncoderBeenStable(2_000, 1_000));
   assert.throws(() => hasEncoderBeenStable(1_000, 2_000, 0));
+});
+
+
+test('encoder failure is handled once and only by the active open process', () => {
+  assert.equal(shouldHandleEncoderFailure(true, false, false), true);
+  assert.equal(shouldHandleEncoderFailure(false, false, false), false);
+  assert.equal(shouldHandleEncoderFailure(true, true, false), false);
+  assert.equal(shouldHandleEncoderFailure(true, false, true), false);
 });
