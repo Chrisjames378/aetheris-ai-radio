@@ -930,12 +930,7 @@ class StationStreamChannel {
 
     // Feed Ogg/Opus HTTP clients
     for (const oggClient of this.oggClients) {
-      if (
-        oggClient.closed ||
-        oggClient.res.destroyed ||
-        oggClient.proc.killed ||
-        !oggClient.proc.stdin.writable
-      ) {
+      if (oggClient.closed || oggClient.res.destroyed || oggClient.res.writableEnded) {
         this.oggClients.delete(oggClient);
         continue;
       }
@@ -987,7 +982,6 @@ class StationStreamChannel {
       if (message) console.warn(`[Stream OGG ${this.stationId}] ${message.slice(0, 160)}`);
     });
     proc.on('error', (error: Error) => {
-      this.oggEncoderFailureCount += 1;
       console.warn(`[Stream OGG ${this.stationId}] encoder process error: ${error.message.slice(0, 160)}`);
     });
     proc.on('exit', (code, signal) => {
