@@ -1,5 +1,5 @@
-import { Router, express } from 'express';
-import type { RequestHandler } from 'express';
+import express, { Router } from 'express';
+import type { Request } from 'express';
 import { BroadcastIngestError, ingestBroadcastMaster, type BroadcastIngestDependencies } from './broadcastLibraryIngest.ts';
 import { createFirebaseAuthMiddleware, type FirebaseTokenVerifier } from './firebaseAuthMiddleware.ts';
 import { createIpRateLimiter } from './rateLimit.ts';
@@ -9,7 +9,7 @@ export interface BroadcastUploadRouteOptions {
   dependencies: BroadcastIngestDependencies;
 }
 
-function header(req: Parameters<RequestHandler>[0], name: string): string {
+function header(req: Request, name: string): string {
   return String(req.get(name) ?? '').trim();
 }
 
