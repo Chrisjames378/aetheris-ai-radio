@@ -94,3 +94,132 @@ test('station mixer enforces its bounded music queue capacity', () => {
   assert.equal(pipeline.isMusicQueueIdle('witchhouse'), true);
   pipeline.stop();
 });
+
+
+test('stored approved master flows through playback worker into a live WAV listener', { timeout: 15_000 }, async () => {
+  const { BroadcastPlaybackWorker } = await import('./broadcastPlaybackWorker.ts');
+  const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
+  const app = express();
+  app.get('/stream', (req, res) => {
+    pipeline.attachHttpStream(
+      'witchhouse',
+      req as unknown as Request,
+      res as unknown as Response,
+      'wav',
+      'Nocturne Veil',
+      'WitchHouse',
+    );
+  });
+  const server = createServer(app);
+  const sourceBytes = Buffer.from([1, 2, 3, 4]);
+  const pcm = Buffer.alloc(44_100 * 4 / 2);
+  for (let offset = 0; offset < pcm.length; offset += 4) {
+    pcm.writeInt16LE(16_000, offset);
+    pcm.writeInt16LE(-16_000, offset + 2);
+  }
+  const asset = {
+    assetId: 'asset-e2e-0001',
+    ownerId: 'owner-e2e-0001',
+    stationId: 'witchhouse',
+    trackId: 'track-e2e-0001',
+    title: 'Verified Broadcast Master',
+    genre: 'WitchHouse',
+    format: 'wav' as const,
+    mimeType: 'audio/wav',
+    byteLength: sourceBytes.byteLength,
+    durationSeconds: 1,
+    sha256: 'fixture-hash',
+    idempotencyKey: 'fixture-idempotency',
+    rights: {
+      status: 'approved' as const,
+      usagePermission: 'broadcast' as const,
+      confirmedBy: 'owner-e2e-0001',
+      confirmedAt: new Date(0).toISOString(),
+    },
+    ingestedAt: new Date(0).toISOString(),
+  };
+  const queueRecord = {
+    queueId: 'queue-e2e-0001',
+    stationId: 'witchhouse',
+    assetId: asset.assetId,
+    ownerId: asset.ownerId,
+    idempotencyKey: asset.idempotencyKey,
+    status: 'playing' as const,
+    attempts: 1,
+    createdAt: new Date(0).toISOString(),
+    updatedAt: new Date(0).toISOString(),
+    leaseExpiresAt: new Date(Date.now() + 480_000).toISOString(),
+  };
+  let completed = 0;
+  let failed = 0;
+  let decoded = 0;
+  const worker = new BroadcastPlaybackWorker({
+    store: {
+      getAsset: async (ownerId: string, stationId: string, assetId: string) => {
+        assert.equal(ownerId, asset.ownerId);
+        assert.equal(stationId, asset.stationId);
+        assert.equal(assetId, asset.assetId);
+        return { asset, bytes: sourceBytes };
+      },
+    } as never,
+    queue: {
+      claimNext: async () => queueRecord,
+      complete: async () => { completed += 1; },
+      fail: async () => { failed += 1; },
+    } as never,
+    pipeline,
+    decode: async (bytes, format) => {
+      assert.deepEqual(Buffer.from(bytes), sourceBytes);
+      assert.equal(format, 'wav');
+      decoded += 1;
+      return pcm;
+    },
+  });
+
+  let client: ClientRequest | undefined;
+  let streamResponse: IncomingMessage | undefined;
+  pipeline.start();
+  try {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const responseReady = new Promise<IncomingMessage>((resolve, reject) => {
+      client = httpGet({ host: '127.0.0.1', port: address.port, path: '/stream' }, resolve);
+      client.setTimeout(5_000, () => reject(new Error('End-to-end WAV listener timed out')));
+      client.once('error', reject);
+    });
+    streamResponse = await responseReady;
+    assert.equal(streamResponse.statusCode, 200);
+    assert.equal(streamResponse.headers['content-type'], 'audio/wav');
+
+    const audioReceived = new Promise<number>((resolve, reject) => {
+      let received = 0;
+      const timer = setTimeout(() => reject(new Error('Playback worker audio did not reach the listener')), 8_000);
+      streamResponse!.on('data', (chunk: Buffer) => {
+        received += chunk.length;
+        if (received >= 44 + 4096) {
+          clearTimeout(timer);
+          resolve(received);
+        }
+      });
+      streamResponse!.once('error', (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+    });
+
+    const result = await worker.runOnce('witchhouse');
+    assert.equal(result.status, 'played');
+    assert.equal(decoded, 1);
+    assert.equal(completed, 1);
+    assert.equal(failed, 0);
+    assert.ok(await audioReceived > 44, 'listener must receive audio beyond the WAV header');
+    assert.equal(pipeline.getTelemetryMap().witchhouse.activeHttpListeners, 1);
+  } finally {
+    client?.destroy();
+    streamResponse?.destroy();
+    pipeline.stop();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
