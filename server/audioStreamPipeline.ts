@@ -1,5 +1,5 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
-import { calculateBroadcastRetryDelay, decideEncoderRecovery, isCurrentEncoderProcess, recordStationRenderOutcome, type StationRenderHealth } from './broadcastReliability.ts';
+import { calculateBroadcastRetryDelay, decideEncoderRecovery, isCurrentEncoderProcess, recordStationRenderOutcome, shouldRecoverStationRender, type StationRenderHealth } from './broadcastReliability.ts';
 import type { Request, Response } from 'express';
 import { normToParamValue } from '../src/audio/automationConfig.ts';
 import {
@@ -806,6 +806,20 @@ class StationStreamChannel {
     this.activeDeck = new PatchSynthDeck(stationId, initialPatch, 0);
   }
 
+  public recoverRenderState() {
+    // Rebuild only transient synth state from the last known patch. Stream
+    // listeners and encoder processes remain attached to this station channel.
+    const patch = this.activeDeck.patch;
+    const step = this.activeDeck.currentStep64;
+    this.activeDeck = new PatchSynthDeck(this.stationId, patch, step);
+    this.outgoingDeck = null;
+    this.crossfadeRemaining = 0;
+    this.voiceQueue = [];
+    this.voiceCursor = 0;
+    this.musicDuckGain = 1;
+    this.lastComposedAt = Date.now();
+  }
+
   public updatePatch(patch: SynthPatch) {
     if (patch.id === this.activeDeck.patch.id) {
       this.activeDeck.hotUpdatePatch(patch);
@@ -1385,6 +1399,7 @@ export class AudioStreamPipeline {
   private schedulerLastTickAt = 0;
   private schedulerMaxLagMs = 0;
   private stationTickHealth = new Map<StationGenre, StationRenderHealth>();
+  private stationRenderRecoveryAttempts = new Map<StationGenre, number>();
 
   private readonly scratchAL = new Float32Array(BLOCK_FRAMES);
   private readonly scratchAR = new Float32Array(BLOCK_FRAMES);
@@ -1452,6 +1467,7 @@ export class AudioStreamPipeline {
               recordStationRenderOutcome(health, { type: 'success' }).health,
             );
           }
+          this.stationRenderRecoveryAttempts.delete(stationId);
         } catch (error) {
           const outcome = recordStationRenderOutcome(
             this.stationTickHealth.get(stationId) ?? null,
@@ -1462,6 +1478,16 @@ export class AudioStreamPipeline {
             },
           );
           this.stationTickHealth.set(stationId, outcome.health);
+          const recoveryAttempts = this.stationRenderRecoveryAttempts.get(stationId) ?? 0;
+          if (shouldRecoverStationRender(outcome.health.consecutiveFailures, recoveryAttempts)) {
+            this.stationRenderRecoveryAttempts.set(stationId, recoveryAttempts + 1);
+            try {
+              channel.recoverRenderState();
+              console.warn(`[Stream ${stationId}] rebuilt synth state after ${outcome.health.consecutiveFailures} consecutive render failures.`);
+            } catch (recoveryError) {
+              console.error(`[Stream ${stationId}] synth state recovery failed: ${recoveryError instanceof Error ? recoveryError.message.slice(0, 160) : 'unknown recovery error'}`);
+            }
+          }
           if (outcome.shouldLog) {
             console.error(`[Stream ${stationId}] station render tick failed (${outcome.health.consecutiveFailures} consecutive): ${outcome.health.lastError}`);
           }
