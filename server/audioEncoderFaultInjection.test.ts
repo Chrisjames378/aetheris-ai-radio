@@ -54,6 +54,7 @@ for (const format of ['mp3', 'ogg'] as const) {
     const server = createServer(app);
     let request: ClientRequest | undefined;
     let response: IncomingMessage | undefined;
+    let receivedEncodedBytes = 0;
 
     try {
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -65,6 +66,13 @@ for (const format of ['mp3', 'ogg'] as const) {
         request.once('error', reject);
       });
       assert.equal(response.statusCode, 200);
+      response.on('data', (chunk: Buffer) => {
+        receivedEncodedBytes += chunk.length;
+      });
+      await waitFor(
+        () => receivedEncodedBytes > 0,
+        `${format.toUpperCase()} initial encoder should deliver bytes to its HTTP listener`,
+      );
       assert.equal(pipeline.getTelemetryMap().witchhouse.activeHttpListeners, 1);
       assert.equal(processes.length, 1);
 
@@ -88,6 +96,7 @@ for (const format of ['mp3', 'ogg'] as const) {
       }
       assert.equal(processes[0].killed, true);
       assert.equal(pipeline.getTelemetryMap().witchhouse.activeHttpListeners, 1);
+      const bytesBeforeRecovery = receivedEncodedBytes;
 
       await waitFor(
         () => processes.length === 2,
@@ -101,6 +110,10 @@ for (const format of ['mp3', 'ogg'] as const) {
         `${format.toUpperCase()} encoder should be active after recovery`,
       );
       assert.equal(pipeline.getTelemetryMap().witchhouse.activeHttpListeners, 1);
+      await waitFor(
+        () => receivedEncodedBytes > bytesBeforeRecovery,
+        `${format.toUpperCase()} replacement encoder should deliver fresh bytes to the same HTTP listener`,
+      );
     } finally {
       request?.destroy();
       response?.destroy();
