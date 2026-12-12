@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { AlertTriangle, Download, HardDrive, LoaderCircle, Music2, ShieldCheck, Sparkles } from 'lucide-react';
 import { apiUrl } from '../lib/apiClient';
-import { listMusicProjects, saveMusicTrack, type MusicProject } from '../lib/musicLibrary';
+import { listMusicProjects, saveMusicProject, saveMusicTrack, type MusicProject } from '../lib/musicLibrary';
+import { attachTrackToProduction, createProductionLink, saveProductionLink } from '../lib/productionWorkflowBridge';
 import { buildGeneratedTrackLibraryInput, type CreatorGenerationSnapshot } from '../lib/creatorTrackMetadata';
 
 interface ProviderStatus {
@@ -203,6 +204,50 @@ export function MusicCreatorView() {
     }
   }
 
+  async function handleStartProduction() {
+    if (!track) return;
+    setIsSavingLocal(true);
+    setLocalSaveError(null);
+    setLocalSaveMessage(null);
+    try {
+      const projectId = `production-${globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36)}`;
+      const project = await saveMusicProject({
+        id: projectId,
+        title: track.title,
+        description: track.generationInputs.creativeDirection,
+        genre: track.generationInputs.genre,
+      });
+      let link = createProductionLink(project.id, {
+        title: project.title,
+        genre: track.generationInputs.genre,
+        mood: track.generationInputs.mood,
+        targetBpm: track.generationInputs.tempoBpm,
+        targetKey: track.generationInputs.key,
+        durationSeconds: track.generationInputs.durationSeconds,
+        vocalMode: track.generationInputs.instrumentalOnly ? 'instrumental' : 'vocal',
+        creativeDirection: track.generationInputs.creativeDirection,
+      });
+      saveProductionLink(link);
+      const binary = atob(track.audioBase64);
+      const buffer = new ArrayBuffer(binary.length);
+      const bytes = new Uint8Array(buffer);
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      const audioBlob = new Blob([buffer], { type: track.mimeType });
+      const saved = await saveMusicTrack(buildGeneratedTrackLibraryInput(
+        track, audioBlob, project.id, track.generationInputs
+      ));
+      link = attachTrackToProduction(link, saved.id);
+      saveProductionLink(link);
+      setProjects((previous) => [project, ...previous.filter((item) => item.id !== project.id)]);
+      setSaveProjectId(project.id);
+      setLocalSaveMessage(`Production project created. Master v${saved.version} is saved in the Music Library and linked to the Producer workflow. Continue in the Producer tab; no additional provider call was made.`);
+    } catch (caught) {
+      setLocalSaveError(caught instanceof Error ? caught.message : 'Could not create the linked production project.');
+    } finally {
+      setIsSavingLocal(false);
+    }
+  }
+
   const estimate = providerStatus?.priceUsdPerTrack ?? 0.08;
 
   return (
@@ -264,6 +309,7 @@ export function MusicCreatorView() {
               <audio controls preload="metadata" className="w-full" src={downloadUrl}>Your browser does not support audio playback.</audio>
               <a href={downloadUrl} download={`${track.title.replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '') || 'aetheris-track'}.${format}`} className="inline-flex items-center gap-2 rounded-md border border-white/12 bg-[#0B0D11] px-3 py-2 text-sm text-[#F1F3F5] hover:border-amber-400/40"><Download className="h-4 w-4" aria-hidden="true" />Download {format.toUpperCase()}</a>
               <button type="button" disabled={isSavingLocal} onClick={() => void handleSaveToLibrary()} className="inline-flex items-center gap-2 rounded-md border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-100 hover:bg-amber-500/20 disabled:opacity-50"><HardDrive className="h-4 w-4" aria-hidden="true" />{isSavingLocal ? 'Saving locally…' : 'Save to this device’s Library'}</button>
+              <button type="button" disabled={isSavingLocal} onClick={() => void handleStartProduction()} className="inline-flex items-center gap-2 rounded-md border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-100 hover:bg-emerald-500/20 disabled:opacity-50">{isSavingLocal ? 'Building project…' : 'Start production + save master'}</button>
               {localSaveMessage && <div role="status" className="text-xs text-emerald-300">{localSaveMessage}</div>}
               {localSaveError && <div role="alert" className="text-xs text-red-300">{localSaveError}</div>}
               {track.generatedText && <div className="rounded-md border border-white/8 bg-[#0B0D11] p-3"><div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-[#9AA4B2]">Provider text output · lyrics/structure, not audio</div><pre className="max-h-56 overflow-auto whitespace-pre-wrap text-xs leading-relaxed text-[#C7CED8]">{track.generatedText}</pre></div>}
