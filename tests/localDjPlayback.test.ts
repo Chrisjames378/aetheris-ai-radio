@@ -95,11 +95,11 @@ class FakeAudioGain {
 class FakeAudioSource {
   buffer: unknown;
   startedAt = -1;
-  private listeners = new Map<string, () => void>();
+  private listeners = new Map<string, (() => void)[]>();
   connect() {}
   disconnect() {}
   start(at: number) { this.startedAt = at; }
-  addEventListener(name: string, callback: () => void) { this.listeners.set(name, callback); }
+  addEventListener(name: string, callback: () => void) { this.listeners.set(name, [...(this.listeners.get(name) ?? []), callback]); }\n  finish() { for (const callback of this.listeners.get('ended') ?? []) callback(); }
 }
 class FakeAudioContext {
   currentTime = 0;
