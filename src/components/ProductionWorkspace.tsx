@@ -115,6 +115,7 @@ export function ProductionWorkspace() {
   };
 
   useEffect(() => () => { autoQueueControllerRef.current?.dispose(); void djPlayerRef.current?.stop(); }, []);
+  useEffect(() => { if (djPlayback.status === 'ended' || djPlayback.status === 'error') { autoQueueControllerRef.current?.dispose(); autoQueueControllerRef.current = null; } }, [djPlayback.status]);
   useEffect(() => { autoQueueControllerRef.current?.dispose(); autoQueueControllerRef.current = null; if (djPlayerRef.current) void djPlayerRef.current.stop(); }, [selectedId]);
 
   const startWorkflow = () => {
@@ -418,7 +419,7 @@ export function ProductionWorkspace() {
       </div>
       {projectTracks.length>=2 && <div className="mt-3 rounded-lg border border-sky-400/20 bg-black/20 p-3">
         <h3 className="text-sm font-semibold text-white">Automatic DJ queue planner</h3>
-        <p className="mt-1 text-[11px] text-[#84909E]">Builds a deterministic listening order using BPM (including half/double-time), Camelot key compatibility, manually rated energy and track duration. This prepares a queue; it does not yet start continuous radio playback.</p>
+        <p className="mt-1 text-[11px] text-[#84909E]">Builds a deterministic listening order using BPM (including half/double-time), Camelot key compatibility, manually rated energy and track duration. Optional automatic replenishment can extend local playback from rights-cleared library masters.</p>
         <label className="mt-3 block text-xs text-[#B7C1CC]">Programme energy target · {djTargetEnergy.toFixed(2)}
           <input type="range" min="0" max="1" step="0.05" value={djTargetEnergy} onChange={(event)=>setDjTargetEnergy(Number(event.target.value))} className="mt-2 w-full accent-sky-400"/>
         </label>
@@ -455,7 +456,7 @@ export function ProductionWorkspace() {
             {entry.transitionFromPrevious && <p className="mt-1 text-[10px] text-[#9FB4C8]">Transition score {(entry.transitionFromPrevious.score*100).toFixed(0)}% · {entry.transitionFromPrevious.overlapSeconds.toFixed(1)}s suggested overlap · {entry.transitionFromPrevious.keyCompatibility} key match</p>}
           </div>
         </li>)}</ol>
-        <p className="mt-2 text-[10px] text-[#84909E]">Queue is a planning recommendation only. Actual stream scheduling, rights checks and live mixing remain separate release gates.</p>
+        <p className="mt-2 text-[10px] text-[#84909E]">The initial order is a planning recommendation. Automatic local queue extension is separately opt-in and rights-filtered; public server-stream scheduling and live broadcast mixing remain separate release gates.</p>
       </div>}
       {projectTracks.length>=2 && <div className="mt-3 rounded-lg border border-amber-400/20 bg-black/20 p-3">
         <h3 className="text-sm font-semibold text-white">DJ transition renderer</h3>
