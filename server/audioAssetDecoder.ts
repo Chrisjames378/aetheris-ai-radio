@@ -69,10 +69,7 @@ export async function decodeBroadcastAudio(
 
     const chunks: Buffer[] = [];
     let outputBytes = 0;
-    let stderrBytes = 0;
     let settled = false;
-    let timedOut = false;
-    let overflow = false;
     const finish = (error?: AudioDecodeError) => {
       if (settled) return;
       settled = true;
@@ -91,7 +88,6 @@ export async function decodeBroadcastAudio(
     };
 
     const timer = setTimeout(() => {
-      timedOut = true;
       finish(new AudioDecodeError('DECODE_TIMEOUT'));
     }, timeoutMs);
 
@@ -99,14 +95,12 @@ export async function decodeBroadcastAudio(
       if (settled) return;
       outputBytes += chunk.length;
       if (outputBytes > MAX_DECODED_PCM_BYTES) {
-        overflow = true;
         finish(new AudioDecodeError('OUTPUT_LIMIT'));
         return;
       }
       chunks.push(Buffer.from(chunk));
     });
     child.stderr.on('data', (chunk: Buffer) => {
-      stderrBytes = Math.min(4096, stderrBytes + chunk.length);
     });
     child.stdin.on('error', () => {
       if (!settled) finish(new AudioDecodeError('PROCESS_ERROR'));
@@ -116,9 +110,7 @@ export async function decodeBroadcastAudio(
     });
     child.on('close', (code) => {
       if (settled) return;
-      if (timedOut) finish(new AudioDecodeError('DECODE_TIMEOUT'));
-      else if (overflow) finish(new AudioDecodeError('OUTPUT_LIMIT'));
-      else if (code !== 0) finish(new AudioDecodeError('DECODE_FAILED'));
+      if (code !== 0) finish(new AudioDecodeError('DECODE_FAILED'));
       else finish();
     });
 
