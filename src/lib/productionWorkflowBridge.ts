@@ -10,9 +10,32 @@ export interface ProductionLink {
 }
 
 const STORAGE_KEY = 'aetheris.production-links.v1';
+const VALID_STAGES = new Set(['concept', 'composition', 'arrangement', 'sound_design', 'mix', 'master', 'ready']);
+const VALID_STATUSES = new Set(['active', 'paused', 'blocked', 'complete']);
+const VALID_GATES = new Set<ProducerGateId>(['composition', 'arrangement', 'sound_design', 'mix', 'master']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isProducerProject(value: unknown): value is ProducerProject {
+  if (!isRecord(value) || !isRecord(value.brief) || !Array.isArray(value.decisions)) return false;
+  return typeof value.id === 'string' && value.id.trim().length > 0 &&
+    typeof value.brief.title === 'string' && typeof value.brief.genre === 'string' &&
+    typeof value.brief.mood === 'string' && typeof value.brief.creativeDirection === 'string' &&
+    ['instrumental', 'vocal', 'undecided'].includes(String(value.brief.vocalMode)) &&
+    VALID_STAGES.has(String(value.stage)) && VALID_STATUSES.has(String(value.status)) &&
+    Number.isInteger(value.revision) && Number(value.revision) >= 0 &&
+    Number.isFinite(value.createdAt) && Number.isFinite(value.updatedAt);
+}
+
+function isEvidenceMap(value: unknown): value is Partial<Record<ProducerGateId, ProducerGateEvidence[]>> {
+  return isRecord(value) && Object.entries(value).every(([key, items]) =>
+    VALID_GATES.has(key as ProducerGateId) && Array.isArray(items) &&
+    items.length <= 100 && items.every((item) => isRecord(item) &&
+      typeof item.id === 'string' && typeof item.note === 'string' &&
+      typeof item.verifiedByUser === 'boolean')
+  );
 }
 
 function readAll(storage: Pick<Storage, 'getItem'>): Record<string, ProductionLink> {
@@ -27,16 +50,18 @@ export function loadProductionLink(projectId: string, storage: Pick<Storage, 'ge
   if (!projectId.trim()) throw new Error('A production project ID is required.');
   const value = readAll(storage)[projectId];
   if (!value) return null;
-  if (!isRecord(value) || value.projectId !== projectId || !isRecord(value.producer) ||
-      !Array.isArray(value.trackIds) || !value.trackIds.every((id) => typeof id === 'string') || !isRecord(value.evidence)) {
+  if (!isRecord(value) || value.projectId !== projectId || !isProducerProject(value.producer) ||
+      value.producer.id !== projectId || !Array.isArray(value.trackIds) ||
+      !value.trackIds.every((id) => typeof id === 'string') || !isEvidenceMap(value.evidence) ||
+      !Number.isFinite(value.updatedAt)) {
     throw new Error('The saved production link is invalid; it was not overwritten.');
   }
   return value;
 }
 
 export function saveProductionLink(link: ProductionLink, storage: Pick<Storage, 'getItem' | 'setItem'> = window.localStorage): void {
-  if (!link.projectId.trim() || link.producer.id !== link.projectId ||
-      !Array.isArray(link.trackIds) || !link.trackIds.every((id) => typeof id === 'string') || !isRecord(link.evidence)) {
+  if (!link.projectId.trim() || !isProducerProject(link.producer) || link.producer.id !== link.projectId ||
+      !Array.isArray(link.trackIds) || !link.trackIds.every((id) => typeof id === 'string') || !isEvidenceMap(link.evidence)) {
     throw new Error('Production link failed validation.');
   }
   const all = readAll(storage);
