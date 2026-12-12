@@ -27,6 +27,7 @@ async function launchBrowser(url, selectedProfileDir = profileDir) {
     '--disable-dev-shm-usage',
     '--disable-background-networking',
     '--disable-extensions',
+    '--autoplay-policy=no-user-gesture-required',
     '--no-first-run',
     '--no-default-browser-check',
     '--remote-debugging-port=0',

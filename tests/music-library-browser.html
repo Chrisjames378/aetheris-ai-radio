@@ -256,6 +256,9 @@
             player.onerror = () => reject(new Error('Synthetic WAV could not be loaded by the browser audio element.'));
             player.load();
           });
+          await player.play();
+          assert(!player.paused, 'synthetic Creator audio should start playback in Chromium');
+          player.pause();
           const master = await saveMusicTrack({
             projectId: project.id, title: 'Synthetic Creator Master', genre: 'Test tone', provider: 'Synthetic Creator fixture',
             providerModel: 'offline-test', providerPrompt: '440 Hz test tone; no provider call', status: 'review',
@@ -284,6 +287,9 @@
             restoredPlayer.onerror = () => reject(new Error('Restored WAV could not be loaded by the browser audio element.'));
             restoredPlayer.load();
           });
+          await restoredPlayer.play();
+          assert(!restoredPlayer.paused, 'restored audio should start playback in Chromium');
+          restoredPlayer.pause();
           assert((await listMusicProjects()).some((entry) => entry.id === project.id), 'restored Creator project should remain linked');
           pass();
         } else {
