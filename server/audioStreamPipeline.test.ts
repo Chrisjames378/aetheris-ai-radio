@@ -473,3 +473,80 @@ test('MP3 and OGG listeners sustain concurrent station playback without stream s
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+
+test('pipeline shutdown closes live MP3 and OGG listeners and terminates encoders', {
+  skip: !ffmpegAvailableForStreamTests,
+  timeout: 20_000,
+}, async () => {
+  const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
+  const app = express();
+  app.get('/stream/:format', (req, res) => {
+    const format = req.params.format === 'ogg' ? 'ogg' : 'mp3';
+    pipeline.attachHttpStream(
+      'witchhouse',
+      req as unknown as Request,
+      res as unknown as Response,
+      format,
+      'Nocturne Veil',
+      'WitchHouse',
+    );
+  });
+  const server = createServer(app);
+  const clients: ClientRequest[] = [];
+  const responses: IncomingMessage[] = [];
+  pipeline.start();
+
+  const connect = async (format: 'mp3' | 'ogg') => {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const request = httpGet(
+        { host: '127.0.0.1', port: address.port, path: `/stream/${format}` },
+        resolve,
+      );
+      clients.push(request);
+      request.setTimeout(8_000, () => reject(new Error(`${format} shutdown listener timed out`)));
+      request.once('error', reject);
+    });
+    responses.push(response);
+    return response;
+  };
+
+  try {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const [mp3, ogg] = await Promise.all([connect('mp3'), connect('ogg')]);
+    const received = new Map<IncomingMessage, number>([[mp3, 0], [ogg, 0]]);
+    for (const response of [mp3, ogg]) {
+      response.on('data', (chunk: Buffer) => received.set(response, (received.get(response) ?? 0) + chunk.length));
+    }
+
+    const playbackDeadline = Date.now() + 10_000;
+    while ((received.get(mp3) ?? 0) < 1024 || (received.get(ogg) ?? 0) < 512) {
+      if (Date.now() >= playbackDeadline) throw new Error('Both codecs did not begin streaming before shutdown test');
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const beforeStop = pipeline.getTelemetryMap().witchhouse;
+    assert.equal(beforeStop.activeHttpListeners, 2);
+    assert.equal(beforeStop.mp3EncoderActive, true);
+    assert.equal(beforeStop.oggEncoderActive, true);
+
+    pipeline.stop();
+
+    const afterStop = pipeline.getTelemetryMap().witchhouse;
+    assert.equal(afterStop.activeHttpListeners, 0);
+    assert.equal(afterStop.mp3EncoderActive, false);
+    assert.equal(afterStop.oggEncoderActive, false);
+    await Promise.all(responses.map((response) => new Promise<void>((resolve) => {
+      if (response.destroyed || response.complete) return resolve();
+      response.once('close', () => resolve());
+      response.once('end', () => resolve());
+    })));
+  } finally {
+    for (const request of clients) request.destroy();
+    for (const response of responses) response.destroy();
+    pipeline.stop();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
