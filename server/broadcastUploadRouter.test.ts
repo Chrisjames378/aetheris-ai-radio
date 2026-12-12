@@ -82,7 +82,7 @@ test('upload route uses verified Firebase UID and enqueues an approved rights-co
     const response = await fetch(`${origin}/upload/station-01/track-01`, {
       method: 'POST',
       headers: { ...metadata, authorization: 'Bearer valid-test-token' },
-      body: fixture.bytes,
+      body: requestBody(fixture.bytes),
     });
     const body = await response.json() as { ok?: boolean; asset?: { ownerId?: string; stationId?: string; format?: string } };
     assert.equal(response.status, 201);
@@ -98,10 +98,10 @@ test('upload route rejects unconfirmed rights and unauthorized station access', 
   const fixture = route();
   await withServer(fixture.router, async (origin) => {
     const headers = { ...metadata, authorization: 'Bearer valid-test-token', 'x-rights-confirmed': 'false' };
-    const rights = await fetch(`${origin}/upload/station-01/track-01`, { method: 'POST', headers, body: fixture.bytes });
+    const rights = await fetch(`${origin}/upload/station-01/track-01`, { method: 'POST', headers, body: requestBody(fixture.bytes) });
     assert.equal(rights.status, 400);
     const forbidden = await fetch(`${origin}/upload/other-station/track-01`, {
-      method: 'POST', headers: { ...metadata, authorization: 'Bearer valid-test-token' }, body: fixture.bytes,
+      method: 'POST', headers: { ...metadata, authorization: 'Bearer valid-test-token' }, body: requestBody(fixture.bytes),
     });
     assert.equal(forbidden.status, 403);
     assert.equal(fixture.queued, 0);
