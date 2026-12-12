@@ -15,6 +15,12 @@
 
 Limits: 25 MiB per asset, five minutes per track. Storage and station queue adapters are deliberately injected; the module has no ephemeral-memory or local-disk fallback.
 
+## Firebase identity verification foundation
+
+The application already signs users in with Firebase Authentication. `server/firebaseIdToken.ts` now provides server-side verification for Firebase ID tokens using Google's Secure Token signing certificates and Node's built-in cryptography. It checks the RS256 signature, signing key ID, Firebase project audience and issuer, subject, issue/expiry times and authentication time. Certificates are cached for a short bounded period. The verifier returns a principal UID; callers must use that verified UID rather than any actor/user ID supplied in request JSON.
+
+The verifier is not yet mounted as Express middleware or connected to an upload route. It has no privileged Firebase Admin credentials and does not yet prove station ownership. A durable authorization adapter must still enforce that the verified UID owns or is permitted to publish to a station.
+
 ## Security and deployment gates still required
 
 This is a tested service boundary, not an enabled HTTP upload endpoint. Before exposing it to users:
