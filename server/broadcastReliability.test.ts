@@ -10,7 +10,7 @@ import {
   isCurrentEncoderProcess,
   hasEncoderBeenStable,
   shouldHandleEncoderFailure,
-  isStationAudioSilent,
+  isStationAudioSilent,\n  createStationSilenceMonitorState,\n  updateStationSilenceMonitor,
   reduceBroadcastReliability,
   recordStationRenderOutcome,
 } from './broadcastReliability.ts';
@@ -222,4 +222,36 @@ test('station silence telemetry distinguishes the silence floor from rendered au
   assert.equal(isStationAudioSilent(-64, -65), false);
   assert.throws(() => isStationAudioSilent(Number.NaN));
   assert.throws(() => isStationAudioSilent(-20, 1));
+});
+
+
+test('sustained silence requires a full quiet window and clears with audible hysteresis', () => {
+  let state = createStationSilenceMonitorState();
+  for (let i = 0; i < 24; i += 1) state = updateStationSilenceMonitor(state, -60);
+  assert.equal(state.sustainedSilence, false);
+  state = updateStationSilenceMonitor(state, -60);
+  assert.equal(state.sustainedSilence, true);
+  assert.equal(state.silentBlocks, 25);
+  state = updateStationSilenceMonitor(state, -18);
+  assert.equal(state.sustainedSilence, true);
+  state = updateStationSilenceMonitor(state, -18);
+  assert.equal(state.sustainedSilence, true);
+  state = updateStationSilenceMonitor(state, -18);
+  assert.equal(state.sustainedSilence, false);
+  assert.equal(state.silentBlocks, 0);
+});
+
+test('brief quiet gaps reset when audio returns before the sustained threshold', () => {
+  let state = createStationSilenceMonitorState();
+  for (let i = 0; i < 20; i += 1) state = updateStationSilenceMonitor(state, -60);
+  state = updateStationSilenceMonitor(state, -18);
+  assert.equal(state.silentBlocks, 0);
+  assert.equal(state.sustainedSilence, false);
+});
+
+test('sustained silence monitor rejects invalid thresholds and state', () => {
+  const state = createStationSilenceMonitorState();
+  assert.throws(() => updateStationSilenceMonitor(state, -18, { sustainedBlocks: 0 }));
+  assert.throws(() => updateStationSilenceMonitor(state, -18, { clearAfterAudibleBlocks: -1 }));
+  assert.throws(() => updateStationSilenceMonitor({ ...state, silentBlocks: -1 }, -18));
 });
