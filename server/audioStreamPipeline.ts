@@ -1015,6 +1015,9 @@ class StationStreamChannel {
     proc.stdin.on('error', (error: Error) => {
       handleFailure(`encoder input: ${error.message}`);
     });
+    proc.stdout.on('error', (error: Error) => {
+      handleFailure(`encoder output: ${error.message}`);
+    });
     proc.on('exit', (code, signal) => {
       handleFailure(`exit code=${code}, signal=${signal ?? 'none'}`);
     });
@@ -1203,7 +1206,7 @@ class StationStreamChannel {
         }
       };
 
-      req.on('close', cleanup);
+      res.on('close', cleanup);
       return;
     }
 
