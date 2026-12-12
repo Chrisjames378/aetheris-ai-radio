@@ -2068,6 +2068,8 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     ? new WebSocketServer({
         server: server!,
         path: '/ws',
+        maxPayload: 32 * 1024,
+        perMessageDeflate: false,
         verifyClient: (info: { origin?: string }) => isAllowedOrigin(info.origin),
       })
     : null;
@@ -2076,8 +2078,21 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
   wss?.on('connection', (ws) => {
     const clientId = `ws-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     engine.addClient(clientId, ws);
+    // Bound inbound control traffic per listener to protect the synthesis engine.
+    let messageWindowStartedAt = Date.now();
+    let messageCount = 0;
 
     ws.on('message', (raw) => {
+      const now = Date.now();
+      if (now - messageWindowStartedAt >= 10_000) {
+        messageWindowStartedAt = now;
+        messageCount = 0;
+      }
+      messageCount += 1;
+      if (messageCount > 40) {
+        ws.close(1008, 'WebSocket message rate limit exceeded');
+        return;
+      }
       try {
         const msg = JSON.parse(raw.toString());
         if (msg?.type === 'tune' && typeof msg.stationId === 'string') {
