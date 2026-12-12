@@ -43,6 +43,20 @@ test('station rhythm patterns are genre-specific and bounded', () => {
   assert.ok(chill.kick.every((value) => value <= 0.45));
 });
 
+test('creates genre-specific broadcast schedule templates', async () => {
+  const { createAdditionalStationScheduleTemplates } = await import('./additionalStationRegistry.ts');
+  const schedules = createAdditionalStationScheduleTemplates();
+  assert.deepEqual(Object.keys(schedules).sort(), ['chill', 'chillstep', 'drum_and_bass', 'dubstep']);
+  assert.match(schedules.drum_and_bass[0].directive, /breakbeats|D&B/i);
+  assert.match(schedules.dubstep[0].directive, /half-time|sub-bass/i);
+  assert.match(schedules.chillstep[0].directive, /melodic|pads/i);
+  assert.match(schedules.chill[0].directive, /lo-fi|ambient/i);
+  for (const list of Object.values(schedules)) {
+    assert.equal(list.length, 2);
+    assert.ok(list.every((item) => ['evolution_cycle', 'harmonic_shift', 'host_roundtable'].includes(item.type)));
+  }
+});
+
 test('rejects invalid bootstrap timestamps', () => {
   assert.throws(() => createAdditionalStationBootstrap(INITIAL_PATCHES.wave, -1), /timestamp/);
 });
