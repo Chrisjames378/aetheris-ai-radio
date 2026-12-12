@@ -18,6 +18,35 @@ export interface DurableBroadcastQueueRecord {
 
 const SAFE_ID = /^[a-zA-Z0-9_-]{2,128}$/;
 const MAX_QUEUE_ITEMS = 32;
+
+function validateQueueRecords(value: unknown, stationId: string): DurableBroadcastQueueRecord[] {
+  if (!Array.isArray(value)) throw new Error('Station queue file is malformed.');
+  const queueIds = new Set<string>();
+  const idempotencyKeys = new Set<string>();
+  for (const item of value) {
+    if (!item || typeof item !== 'object') throw new Error('Station queue record is malformed.');
+    const record = item as Partial<DurableBroadcastQueueRecord>;
+    if (typeof record.queueId !== 'string' || !SAFE_ID.test(record.queueId)
+      || typeof record.stationId !== 'string' || record.stationId !== stationId
+      || typeof record.assetId !== 'string' || !SAFE_ID.test(record.assetId)
+      || typeof record.ownerId !== 'string' || !SAFE_ID.test(record.ownerId)
+      || typeof record.idempotencyKey !== 'string' || record.idempotencyKey.length < 2 || record.idempotencyKey.length > 256
+      || !['queued', 'playing', 'completed', 'failed'].includes(String(record.status))
+      || !Number.isSafeInteger(record.attempts) || (record.attempts as number) < 0 || (record.attempts as number) > 100
+      || typeof record.createdAt !== 'string' || !Number.isFinite(Date.parse(record.createdAt))
+      || typeof record.updatedAt !== 'string' || !Number.isFinite(Date.parse(record.updatedAt))
+      || (record.leaseExpiresAt !== undefined && record.leaseExpiresAt !== null
+        && (typeof record.leaseExpiresAt !== 'string' || !Number.isFinite(Date.parse(record.leaseExpiresAt))))) {
+      throw new Error('Station queue record failed validation; refusing to mutate queue state.');
+    }
+    if (queueIds.has(record.queueId) || idempotencyKeys.has(record.idempotencyKey)) {
+      throw new Error('Station queue contains duplicate record identities.');
+    }
+    queueIds.add(record.queueId);
+    idempotencyKeys.add(record.idempotencyKey);
+  }
+  return value as DurableBroadcastQueueRecord[];
+}
 const LOCK_RETRIES = 80;
 const LOCK_RETRY_MS = 25;
 
@@ -182,8 +211,7 @@ export class FileBroadcastStationQueue implements BroadcastStationQueue {
       let records: DurableBroadcastQueueRecord[] = [];
       try {
         const parsed: unknown = JSON.parse(await readFile(file, 'utf8'));
-        if (!Array.isArray(parsed)) throw new Error('Station queue file is malformed.');
-        records = parsed as DurableBroadcastQueueRecord[];
+        records = validateQueueRecords(parsed, stationId);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
@@ -208,8 +236,7 @@ export class FileBroadcastStationQueue implements BroadcastStationQueue {
   private async readRecords(file: string): Promise<DurableBroadcastQueueRecord[]> {
     try {
       const parsed: unknown = JSON.parse(await readFile(file, 'utf8'));
-      if (!Array.isArray(parsed)) throw new Error('Station queue file is malformed.');
-      return parsed as DurableBroadcastQueueRecord[];
+      return validateQueueRecords(parsed, path.basename(file, '.json'));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw error;
