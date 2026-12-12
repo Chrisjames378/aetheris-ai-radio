@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadProducerWorkspace, saveProducerWorkspace, type StorageLike } from '../src/lib/producerWorkspaceStorage.ts';
+import { clearProducerWorkspace, loadProducerWorkspace, saveProducerWorkspace, type StorageLike } from '../src/lib/producerWorkspaceStorage.ts';
 import { createProducerProject } from '../src/lib/producerWorkflow.ts';
 
 class MemoryStorage implements StorageLike {
@@ -11,6 +11,7 @@ class MemoryStorage implements StorageLike {
     if (this.failWrites) throw new Error('quota');
     this.value = value;
   }
+  removeItem() { this.value = null; }
 }
 
 function sampleDraft() {
@@ -56,4 +57,12 @@ test('rejects invalid evidence and oversized serialized drafts', () => {
   assert.equal(saveProducerWorkspace(storage, invalid).ok, false);
   storage.value = ' '.repeat(512 * 1024 + 1);
   assert.equal(loadProducerWorkspace(storage).ok, false);
+});
+
+test('clears a corrupt saved draft only through the explicit reset operation', () => {
+  const storage = new MemoryStorage();
+  storage.value = 'corrupt';
+  const result = clearProducerWorkspace(storage);
+  assert.deepEqual(result, { ok: true });
+  assert.equal(storage.value, null);
 });
