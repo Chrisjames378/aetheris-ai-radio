@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { advanceProducerStage, recordProducerDecision } from '../lib/producerWorkflow';
+import { advanceProducerStage, completeProducerProject, recordProducerDecision } from '../lib/producerWorkflow';
 import { analyzeAudioBlob, type AudioAnalysis } from '../lib/audioAnalysis';
 import { PRODUCER_QUALITY_GATES, evaluateProducerGate, type ProducerGateEvidence } from '../lib/producerQualityGates';
 import { createProductionLink, loadProductionLink, saveProductionLink, type ProductionLink } from '../lib/productionWorkflowBridge';
@@ -94,6 +94,17 @@ export function ProductionWorkspace() {
     }
   };
 
+  const completeWorkflow = () => {
+    if (!link) return;
+    try {
+      const producer = completeProducerProject(link.producer, link.producer.revision, Date.now());
+      const next = { ...link, producer };
+      saveProductionLink(next);
+      setLink(next);
+      setNotice('Production project marked complete. The saved master remains in the Music Library.');
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not complete production.'); }
+  };
+
   const saveDecision = () => {
     if (!link || !decisionNote.trim()) return;
     try {
@@ -161,6 +172,8 @@ export function ProductionWorkspace() {
           <div className="space-y-2">{link.producer.decisions.filter((item)=>item.stage===link.producer.stage).map((item)=><article key={item.id} className="rounded-md border border-white/10 p-3"><p className="text-xs text-[#D4DCE5]">{item.note}</p><p className="mt-1 text-[10px] text-[#778493]">{new Date(item.createdAt).toLocaleString()}</p></article>)}</div>
         </div>
         <button type="button" className={button+' mt-4'} disabled={link.producer.stage==='ready'||link.producer.status!=='active'} onClick={advance}>Advance production stage</button>
+        {link.producer.stage==='ready' && <button type="button" className={button+' mt-4 ml-2'} disabled={link.producer.status!=='active'} onClick={completeWorkflow}>Complete production project</button>}
+        {link.producer.status==='complete' && <p className="mt-3 text-xs text-emerald-300">Production complete · revision {link.producer.revision}</p>}
         <p className="mt-2 text-[11px] text-[#778493]">Evidence checkboxes are user attestations, not automatic audio-quality measurements. Producer state is stored in this browser; audio bytes remain in IndexedDB.</p>
       </> : <p className="mt-3 text-sm text-[#AAB4C0]">Start the workflow to attach production stages to this library project.</p>}
     </section>}
