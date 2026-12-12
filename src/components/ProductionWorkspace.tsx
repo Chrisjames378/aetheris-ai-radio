@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { advanceProducerStage, completeProducerProject, recordProducerDecision } from '../lib/producerWorkflow';
 import { analyzeAudioBlob, type AudioAnalysis } from '../lib/audioAnalysis';
 import { EQUALIZER_BANDS, EQUALIZER_PRESETS, processAudioBlob } from '../lib/audioProcessing';
 import { renderCrossfadeBlob } from '../lib/audioCrossfade';
+import { masterAudioBlobToRmsTarget } from '../lib/audioMastering';
+import { planAutomaticDjQueue } from '../lib/automaticDjQueue';
+import { LocalDjPlaybackEngine, type LocalDjPlaybackSnapshot } from '../lib/localDjPlayback';
 import { PRODUCER_QUALITY_GATES, evaluateProducerGate, type ProducerGateEvidence } from '../lib/producerQualityGates';
 import { createProductionLink, loadProductionLink, saveProductionLink, type ProductionLink } from '../lib/productionWorkflowBridge';
 import { listMusicProjects, listMusicTracks, updateMusicTrack, type MusicProject, type MusicTrack } from '../lib/musicLibrary';
@@ -27,6 +30,9 @@ export function ProductionWorkspace() {
   const [fadeInSeconds,setFadeInSeconds] = useState(0);
   const [fadeOutSeconds,setFadeOutSeconds] = useState(0);
   const [processingId,setProcessingId] = useState('');
+  const [masteringId,setMasteringId] = useState('');
+  const [compressorThresholdDb,setCompressorThresholdDb] = useState(-24);
+  const [compressorRatio,setCompressorRatio] = useState(2.5);
   const [eqGains,setEqGains] = useState<number[]>([...EQUALIZER_PRESETS.Flat]);
   const [eqPreset,setEqPreset] = useState('Flat');
   const [crossfadeFirstId,setCrossfadeFirstId] = useState('');
@@ -34,6 +40,11 @@ export function ProductionWorkspace() {
   const [crossfadeOverlap,setCrossfadeOverlap] = useState(5);
   const [matchDjLevels,setMatchDjLevels] = useState(true);
   const [crossfadeBusy,setCrossfadeBusy] = useState(false);
+  const [djEnergyByTrack,setDjEnergyByTrack] = useState<Record<string,number>>({});
+  const [djTargetEnergy,setDjTargetEnergy] = useState(0.55);
+  const [djMasterVolume,setDjMasterVolume] = useState(0.8);
+  const djPlayerRef = useRef<LocalDjPlaybackEngine|null>(null);
+  const [djPlayback,setDjPlayback] = useState<LocalDjPlaybackSnapshot>({status:'idle',currentTrackId:null,currentTrackTitle:null,positionSeconds:0,durationSeconds:0,trackIndex:0,trackCount:0,message:'Ready to play local library tracks.'});
 
   const refresh = useCallback(async () => {
     const [nextProjects,nextTracks] = await Promise.all([listMusicProjects(),listMusicTracks()]);
@@ -51,6 +62,43 @@ export function ProductionWorkspace() {
 
   const project = projects.find((item) => item.id === selectedId) ?? null;
   const projectTracks = useMemo(() => tracks.filter((track) => track.projectId === selectedId), [tracks,selectedId]);
+  const automaticQueue = useMemo(() => planAutomaticDjQueue(projectTracks.map((track) => ({
+    id: track.id, title: track.title, tempoBpm: track.tempoBpm, key: track.key,
+    energy: djEnergyByTrack[track.id] ?? null, durationSeconds: track.durationSeconds, genre: track.genre,
+  })), { targetEnergy: djTargetEnergy, maxTracks: 30, maxOverlapSeconds: 8 }), [projectTracks,djEnergyByTrack,djTargetEnergy]);
+
+  const startLocalDjPlayback = async () => {
+    const queue = automaticQueue.slice(0,8).map((entry)=>projectTracks.find((track)=>track.id===entry.track.id)).filter((track): track is MusicTrack => Boolean(track));
+    if (!queue.length) { setNotice('There are no playable saved tracks in this project.'); return; }
+    if (automaticQueue.length > 8) setNotice('Mobile playback is limited to the first eight tracks in this queue.');
+    const player = djPlayerRef.current ?? new LocalDjPlaybackEngine(setDjPlayback);
+    djPlayerRef.current = player;
+    try {
+      await player.start(queue.map((track)=>({id:track.id,title:track.title,audioBlob:track.audioBlob})),Math.min(8,crossfadeOverlap),matchDjLevels);
+      player.setMasterVolume(djMasterVolume);
+      setNotice('Local DJ playback started. This is device-local listening, not a live broadcast.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not start local DJ playback.');
+    }
+  };
+
+  const pauseLocalDjPlayback = async () => {
+    try { await djPlayerRef.current?.pause(); }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'Could not pause playback.'); }
+  };
+
+  const resumeLocalDjPlayback = async () => {
+    try { await djPlayerRef.current?.resume(); }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'Could not resume playback.'); }
+  };
+
+  const stopLocalDjPlayback = async () => {
+    try { await djPlayerRef.current?.stop(); }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'Could not stop playback cleanly.'); }
+  };
+
+  useEffect(() => () => { void djPlayerRef.current?.stop(); }, []);
+  useEffect(() => { if (djPlayerRef.current) void djPlayerRef.current.stop(); }, [selectedId]);
 
   const startWorkflow = () => {
     if (!project) return;
@@ -132,6 +180,48 @@ export function ProductionWorkspace() {
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not create processed revision.');
     } finally { setProcessingId(''); }
+  };
+
+  const createRmsMasteredRevision = async (track: MusicTrack) => {
+    if (!track.projectId || track.kind !== 'master') { setNotice('Choose a master asset attached to this production project.'); return; }
+    setMasteringId(track.id);
+    setNotice('Measuring and RMS-normalising a new master revision locally. The original will remain unchanged…');
+    try {
+      const mastered = await masterAudioBlobToRmsTarget(track.audioBlob,{targetRmsDbfs:-18,peakCeilingDbfs:-1,maxGainDb:12,compressor:{thresholdDb:compressorThresholdDb,ratio:compressorRatio,attackMs:10,releaseMs:120,kneeDb:6,makeupGainDb:0}});
+      const durationSeconds = mastered.result.analysisAfter.frameCount / mastered.result.analysisAfter.sampleRate;
+      const saved = await import('../lib/musicLibrary').then(({ saveMusicTrack }) => saveMusicTrack({
+        projectId: track.projectId,
+        versionOfTrackId: track.id,
+        parentTrackId: track.parentTrackId,
+        kind: 'master',
+        title: track.title,
+        genre: track.genre,
+        tempoBpm: track.tempoBpm,
+        durationSeconds,
+        key: track.key,
+        mood: track.mood,
+        provider: 'Aetheris local mastering processor',
+        providerModel: 'RMS target normalisation, soft-knee compressor and sample-peak ceiling',
+        providerPrompt: `RMS target -18 dBFS; soft-knee linked stereo compressor threshold ${compressorThresholdDb} dB, ratio ${compressorRatio}:1, attack 10 ms, release 120 ms, knee 6 dB; sample peak ceiling -1 dBFS; applied gain ${mastered.result.appliedGainDb.toFixed(2)} dB; before RMS ${mastered.result.analysisBefore.rmsDbfs.toFixed(2)} dBFS; after RMS ${mastered.result.analysisAfter.rmsDbfs.toFixed(2)} dBFS; after sample peak ${mastered.result.analysisAfter.samplePeakDbfs.toFixed(2)} dBFS; peakLimited ${mastered.result.peakLimited}; compressorMaxGR ${mastered.result.compressor?.maximumGainReductionDb.toFixed(2) ?? 'not applied'} dB; compressorAvgGR ${mastered.result.compressor?.averageGainReductionDb.toFixed(2) ?? 'not applied'} dB; source ${track.id} v${track.version}`,
+        licenseName: track.licenseName,
+        rightsHolder: track.rightsHolder,
+        usagePermission: track.usagePermission,
+        status: 'draft',
+        mimeType: 'audio/wav',
+        audioBlob: mastered.blob,
+        artworkBlob: track.artworkBlob,
+        generatedText: track.generatedText,
+      }));
+      if (link) {
+        const next = { ...link, trackIds: [...new Set([...link.trackIds, saved.id])] };
+        saveProductionLink(next);
+        setLink(next);
+      }
+      await refresh();
+      setNotice(`Created RMS-mastered draft v${saved.version}. Applied ${mastered.result.appliedGainDb.toFixed(2)} dB; compressor max reduction ${mastered.result.compressor?.maximumGainReductionDb.toFixed(2) ?? '0.00'} dB; output peak ${mastered.result.analysisAfter.samplePeakDbfs.toFixed(2)} dBFS${mastered.result.peakLimited?' (peak ceiling limited the target gain)':''}. Original remains unchanged.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not create RMS-mastered revision.');
+    } finally { setMasteringId(''); }
   };
 
   const createDjCrossfade = async () => {
@@ -309,6 +399,45 @@ export function ProductionWorkspace() {
         </label>
         <p className="text-[11px] text-[#84909E] sm:col-span-3">Creates a new PCM16 WAV version. Gain is peak-limited to prevent clipping; fade settings are applied to the new copy only. Original audio is preserved.</p>
       </div>
+      {projectTracks.length>=2 && <div className="mt-3 rounded-lg border border-sky-400/20 bg-black/20 p-3">
+        <h3 className="text-sm font-semibold text-white">Automatic DJ queue planner</h3>
+        <p className="mt-1 text-[11px] text-[#84909E]">Builds a deterministic listening order using BPM (including half/double-time), Camelot key compatibility, manually rated energy and track duration. This prepares a queue; it does not yet start continuous radio playback.</p>
+        <label className="mt-3 block text-xs text-[#B7C1CC]">Programme energy target · {djTargetEnergy.toFixed(2)}
+          <input type="range" min="0" max="1" step="0.05" value={djTargetEnergy} onChange={(event)=>setDjTargetEnergy(Number(event.target.value))} className="mt-2 w-full accent-sky-400"/>
+        </label>
+        <details className="mt-3 rounded-md border border-white/10 p-2">
+          <summary className="cursor-pointer text-xs font-semibold text-[#C5D0DC]">Set energy ratings for tracks (0 = calm, 1 = intense)</summary>
+          <div className="mt-3 space-y-3">{projectTracks.map((track)=><label key={track.id} className="block text-[11px] text-[#B7C1CC]">{track.title} · {djEnergyByTrack[track.id]===undefined?'not rated':djEnergyByTrack[track.id].toFixed(2)}
+            <input type="range" min="0" max="1" step="0.05" value={djEnergyByTrack[track.id]??0.5} onChange={(event)=>setDjEnergyByTrack((previous)=>({...previous,[track.id]:Number(event.target.value)}))} className="mt-1 w-full accent-sky-400"/>
+          </label>)}</div>
+        </details>
+        <div className="mt-3 rounded-lg border border-emerald-400/20 bg-emerald-400/5 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div><h4 className="text-xs font-semibold text-emerald-100">Local DJ playback engine</h4><p className="text-[10px] text-[#84909E]">Plays saved audio from this browser with scheduled equal-power crossfades and optional RMS level matching.</p></div>
+            <span className="rounded bg-black/30 px-2 py-1 text-[10px] uppercase tracking-wide text-emerald-200">{djPlayback.status}</span>
+          </div>
+          <p className="mt-2 text-xs text-white">{djPlayback.currentTrackTitle ?? djPlayback.message}</p>
+          {djPlayback.durationSeconds>0 && <div className="mt-2"><div className="h-1.5 overflow-hidden rounded bg-white/10"><div className="h-full bg-emerald-400" style={{width:`${Math.min(100,djPlayback.positionSeconds/djPlayback.durationSeconds*100)}%`}}/></div><p className="mt-1 text-[10px] text-[#84909E] tabular-nums">{Math.floor(djPlayback.positionSeconds)}s / {Math.floor(djPlayback.durationSeconds)}s · Track {Math.min(djPlayback.trackIndex+1,djPlayback.trackCount)} of {djPlayback.trackCount}</p></div>}
+          <label className="mt-3 block text-[11px] text-[#B7C1CC]">Master volume · {Math.round(djMasterVolume*100)}%
+            <input aria-label="DJ master volume" type="range" min="0" max="1" step="0.01" value={djMasterVolume} onChange={(event)=>{const value=Number(event.target.value);setDjMasterVolume(value);djPlayerRef.current?.setMasterVolume(value);}} className="mt-1 w-full accent-emerald-400"/>
+          </label>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" className={button} disabled={automaticQueue.length===0||djPlayback.status==='preparing'||djPlayback.status==='playing'||djPlayback.status==='paused'} onClick={()=>void startLocalDjPlayback()}>{djPlayback.status==='ended'?'Play queue again':'Play automatic queue'}</button>
+            <button type="button" className={button} disabled={djPlayback.status!=='playing'} onClick={()=>void pauseLocalDjPlayback()}>Pause</button>
+            <button type="button" className={button} disabled={djPlayback.status!=='paused'} onClick={()=>void resumeLocalDjPlayback()}>Resume</button>
+            <button type="button" className={button} disabled={djPlayback.status==='idle'} onClick={()=>void stopLocalDjPlayback()}>Stop</button>
+          </div>
+          <p className="mt-2 text-[10px] text-[#84909E]">Mobile guardrails: maximum eight tracks, five minutes per track and 24 million decoded channel samples per session. Keep this tab open for reliable transitions; Android background/locked-screen behaviour still requires OPPO A6x testing. No upload, provider call or broadcast occurs.</p>
+        </div>
+        <ol className="mt-3 space-y-2">{automaticQueue.map((entry)=><li key={entry.track.id} className="flex items-start gap-3 rounded-md border border-white/8 p-2">
+          <span className="rounded bg-sky-400/15 px-2 py-1 text-xs font-semibold text-sky-200">{entry.position}</span>
+          <div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold text-white">{entry.track.title}</p>
+            <p className="text-[10px] text-[#84909E]">{entry.track.tempoBpm??'Tempo unknown'} BPM · {entry.track.key||'Key unknown'} · {djEnergyByTrack[entry.track.id]===undefined?'Energy unrated':`Energy ${djEnergyByTrack[entry.track.id].toFixed(2)}`}</p>
+            {entry.transitionFromPrevious && <p className="mt-1 text-[10px] text-[#9FB4C8]">Transition score {(entry.transitionFromPrevious.score*100).toFixed(0)}% · {entry.transitionFromPrevious.overlapSeconds.toFixed(1)}s suggested overlap · {entry.transitionFromPrevious.keyCompatibility} key match</p>}
+          </div>
+        </li>)}</ol>
+        <p className="mt-2 text-[10px] text-[#84909E]">Queue is a planning recommendation only. Actual stream scheduling, rights checks and live mixing remain separate release gates.</p>
+      </div>}
       {projectTracks.length>=2 && <div className="mt-3 rounded-lg border border-amber-400/20 bg-black/20 p-3">
         <h3 className="text-sm font-semibold text-white">DJ transition renderer</h3>
         <p className="mt-1 text-[11px] text-[#84909E]">Render an audible equal-power crossfade between two saved tracks. This creates a separate WAV master; neither source is changed.</p>
@@ -340,6 +469,9 @@ export function ProductionWorkspace() {
         <audio controls preload="metadata" className="mt-3 w-full" src={audioUrls[track.id]} />
         <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={button} disabled={analyzingId===track.id} onClick={()=>void analyzeTrack(track)}>{analyzingId===track.id?'Analysing…':'Analyse audio'}</button><button type="button" className={button} disabled={busy||track.status==='review'} onClick={()=>void markTrack(track.id,'review')}>Send to review</button><button type="button" className={button} disabled={busy||track.status==='approved'} onClick={()=>void markTrack(track.id,'approved')}>Approve master</button></div>
         <button type="button" className={button+' mt-2'} disabled={processingId===track.id||track.kind!=='master'} onClick={()=>void createProcessedRevision(track)}>{processingId===track.id?'Processing locally…':'Create processed WAV revision'}</button>
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2"><label className="text-[11px] text-[#B7C1CC]">Compressor threshold: {compressorThresholdDb} dB<input aria-label="Compressor threshold" className="mt-1 w-full accent-amber-400" type="range" min="-36" max="-12" step="1" value={compressorThresholdDb} onChange={(event)=>setCompressorThresholdDb(Number(event.target.value))}/></label><label className="text-[11px] text-[#B7C1CC]">Compressor ratio: {compressorRatio.toFixed(1)}:1<input aria-label="Compressor ratio" className="mt-1 w-full accent-amber-400" type="range" min="1" max="6" step="0.5" value={compressorRatio} onChange={(event)=>setCompressorRatio(Number(event.target.value))}/></label></div>
+        <button type="button" className={button+' mt-2 ml-2'} disabled={processingId===track.id||masteringId===track.id||track.kind!=='master'} onClick={()=>void createRmsMasteredRevision(track)}>{masteringId===track.id?'Mastering locally…':'Create RMS-mastered revision'}</button>
+        <p className="mt-1 text-[10px] text-[#84909E]">Adjustable linked-stereo soft-knee compression ({compressorRatio.toFixed(1)}:1, {compressorThresholdDb} dB threshold), -18 dBFS RMS target and -1 dBFS sample-peak ceiling. This is not LUFS/EBU R128 mastering or true-peak limiting; spectral correction is not included.</p>
         {analysis[track.id] && <div className="mt-3 rounded-md border border-white/10 bg-black/20 p-3"><p className="text-xs font-semibold text-white">Local audio diagnostics</p><div className="mt-2 grid grid-cols-2 gap-2 text-[11px] text-[#B7C1CC] sm:grid-cols-3"><span>Duration: {analysis[track.id].durationSeconds.toFixed(2)}s</span><span>Sample rate: {analysis[track.id].sampleRate} Hz</span><span>Channels: {analysis[track.id].channelCount}</span><span>Sample peak: {analysis[track.id].peakAmplitude.toFixed(4)}</span><span>RMS: {analysis[track.id].rmsAmplitude.toFixed(4)}</span><span>Clipped: {(analysis[track.id].clippedSampleRatio*100).toFixed(3)}%</span></div>{analysis[track.id].warnings.length>0?<ul className="mt-2 list-disc pl-4 text-[11px] text-amber-200">{analysis[track.id].warnings.map((warning)=><li key={warning}>{warning}</li>)}</ul>:<p className="mt-2 text-[11px] text-emerald-300">No basic silence or clipping warning detected. This is not a mastering quality certification.</p>}</div>}
       </div>)}</div>}
     </section>

@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, fix/live-radio-stream-routing, agent/manus/music-library-backup, feat/creator-producer-library-integration]
   push:
-    branches: [main, fix/live-radio-stream-routing, feat/ai-collective-multi-model-upgrade, integration/ai-radio-mainline, feat/creator-producer-library-integration]
+    branches: [main, fix/live-radio-stream-routing, feat/ai-collective-multi-model-upgrade, integration/ai-radio-mainline, feat/creator-producer-library-integration, feat/automatic-dj-queue-planner]
 
 permissions:
   contents: read
@@ -54,6 +54,9 @@ jobs:
 
       - name: Audio processing and equalizer tests
         run: bun run testAudioProcessing
+
+      - name: Audio mastering tests
+        run: bun run testAudioMastering
 
       - name: DJ crossfade renderer tests
         run: bun run testAudioCrossfade
