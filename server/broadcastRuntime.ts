@@ -53,10 +53,13 @@ export function createBroadcastRuntime(options: BroadcastRuntimeOptions) {
     initializeStationQueue: () => queue.initialize(),
     supervisor,
   });
+  const supportedStationIds = new Set(Object.keys(INITIAL_PATCHES));
   const upload: BroadcastUploadRouteOptions = {
     verifyToken,
     dependencies: {
-      authorize: options.authorizeStation,
+      // Queue keys must match a real StationGenre worker; reject unknown aliases.
+      authorize: async (actorId, stationId) =>
+        supportedStationIds.has(stationId) && options.authorizeStation(actorId, stationId),
       store,
       stationQueue: queue,
     },
