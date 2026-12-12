@@ -74,7 +74,7 @@ export function applyGraphicEqualizer(
   if (gainsDb.some((gain) => !Number.isFinite(gain) || gain < -12 || gain > 12)) {
     throw new Error('Each equalizer band must be between -12 dB and +12 dB.');
   }
-  let output = inputChannels.map((channel) => new Float32Array(channel));
+  let output: Float32Array[] = inputChannels.map((channel) => new Float32Array(channel));
   for (let band = 0; band < EQUALIZER_BANDS.length; band += 1) {
     const gain = gainsDb[band];
     const frequency = EQUALIZER_BANDS[band].frequency;
