@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadProducerWorkspace, saveProducerWorkspace, type StorageLike } from '../src/lib/producerWorkspaceStorage';
-import { createProducerProject } from '../src/lib/producerWorkflow';
+import { loadProducerWorkspace, saveProducerWorkspace, type StorageLike } from '../src/lib/producerWorkspaceStorage.ts';
+import { createProducerProject } from '../src/lib/producerWorkflow.ts';
 
 class MemoryStorage implements StorageLike {
   value: string | null = null;
