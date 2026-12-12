@@ -800,3 +800,91 @@ for (const format of ['mp3', 'ogg'] as const) {
     }
   });
 }
+
+for (const format of ['mp3', 'ogg'] as const) {
+  test(`${format.toUpperCase()} encoder exhaustion closes the listener and permits a fresh listener`, {
+    timeout: 45_000,
+  }, async () => {
+    let spawnCount = 0;
+    const spawnEncoder = ((...args: Parameters<typeof spawn>) => {
+      spawnCount += 1;
+      return spawn(process.execPath, ['-e', 'process.exit(1)'], args[2]);
+    }) as typeof spawn;
+    const pipeline = new AudioStreamPipeline(INITIAL_PATCHES, spawnEncoder);
+    const app = express();
+    app.get('/stream', (req, res) => {
+      pipeline.attachHttpStream(
+        'witchhouse',
+        req as unknown as Request,
+        res as unknown as Response,
+        format,
+        'Nocturne Veil',
+        'WitchHouse',
+      );
+    });
+    const server = createServer(app);
+    let firstClient: ClientRequest | undefined;
+    let firstResponse: IncomingMessage | undefined;
+    let freshClient: ClientRequest | undefined;
+    let freshResponse: IncomingMessage | undefined;
+
+    const connect = () => new Promise<IncomingMessage>((resolve, reject) => {
+      const request = httpGet({ host: '127.0.0.1', port: (server.address() as import('node:net').AddressInfo).port, path: '/stream' }, resolve);
+      request.once('error', reject);
+      request.setTimeout(5_000, () => reject(new Error(`${format} listener connection timed out`)));
+      return request;
+    });
+
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const firstReady = new Promise<IncomingMessage>((resolve, reject) => {
+        firstClient = httpGet(
+          { host: '127.0.0.1', port: (server.address() as import('node:net').AddressInfo).port, path: '/stream' },
+          resolve,
+        );
+        firstClient.once('error', reject);
+        firstClient.setTimeout(5_000, () => reject(new Error(`${format} first listener timed out`)));
+      });
+      firstResponse = await firstReady;
+      assert.equal(firstResponse.statusCode, 200);
+      assert.equal(spawnCount, 1);
+
+      const exhaustedDeadline = Date.now() + 38_000;
+      const isExhausted = () => {
+        const station = pipeline.getOperationalStatus().stations.find((item) => item.stationId === 'witchhouse');
+        if (!station?.delivery) return false;
+        return format === 'mp3'
+          ? station.delivery.mp3RestartExhausted
+          : station.delivery.oggEncoderRecoveryExhaustedCount >= 1;
+      };
+      while (!isExhausted() && Date.now() < exhaustedDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.equal(isExhausted(), true, `${format} recovery must stop after its bounded retry budget`);
+      assert.equal(pipeline.getTotalHttpListeners(), 0, 'exhausted encoder must release its failed listener');
+      assert.equal(spawnCount, 6, 'initial encoder plus five bounded retries should have been attempted');
+
+      const freshReady = new Promise<IncomingMessage>((resolve, reject) => {
+        freshClient = httpGet(
+          { host: '127.0.0.1', port: (server.address() as import('node:net').AddressInfo).port, path: '/stream' },
+          resolve,
+        );
+        freshClient.once('error', reject);
+        freshClient.setTimeout(5_000, () => reject(new Error(`${format} fresh listener timed out`)));
+      });
+      freshResponse = await freshReady;
+      assert.equal(freshResponse.statusCode, 200);
+      assert.equal(spawnCount, 7, 'a new listener must start a fresh encoder after exhaustion');
+      assert.equal(pipeline.getTotalHttpListeners(), 1);
+    } finally {
+      firstClient?.destroy();
+      firstResponse?.destroy();
+      freshClient?.destroy();
+      freshResponse?.destroy();
+      pipeline.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+}
+
