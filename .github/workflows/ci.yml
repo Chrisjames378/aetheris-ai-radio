@@ -58,8 +58,6 @@ jobs:
       - name: Durable broadcast playback worker tests
         run: bun run testBroadcastPlaybackWorker
 
-        run: bun run testAudioAssetDecoder
-
       - name: Authenticated broadcast upload route tests
         run: bun run testBroadcastUploadRouter
 
