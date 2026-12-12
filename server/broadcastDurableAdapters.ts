@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { BroadcastAssetStore, BroadcastMasterAsset, BroadcastStationQueue } from './broadcastLibraryIngest.ts';
 
@@ -81,6 +81,8 @@ export class FileBroadcastAssetStore implements BroadcastAssetStore {
   async initialize(): Promise<void> { await mkdir(this.root, { recursive: true, mode: 0o700 }); }
   async put(asset: BroadcastMasterAsset, bytes: Uint8Array): Promise<void> {
     assertSafeId(asset.assetId, 'asset ID');
+    assertSafeId(asset.ownerId, 'owner ID');
+    assertSafeId(asset.stationId, 'station ID');
     if (bytes.byteLength !== asset.byteLength || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) {
       throw new Error('Broadcast asset content hash or length does not match its manifest.');
     }
@@ -115,7 +117,7 @@ export class FileBroadcastAssetStore implements BroadcastAssetStore {
     // Asset IDs are globally content-derived; find only within the private root.
     const walk = async (dir: string): Promise<void> => {
       let entries;
-      try { entries = await (await import('node:fs/promises')).readdir(dir, { withFileTypes: true }); }
+      try { entries = await readdir(dir, { withFileTypes: true }); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
       for (const entry of entries) {
         const target = path.resolve(dir, entry.name); assertInside(this.root, target);
