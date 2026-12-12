@@ -41,7 +41,7 @@ export class BroadcastPlaybackService {
   public async stopAndWait(timeoutMs = 30_000): Promise<boolean> {
     this.options.supervisor.stop();
     const drained = await this.options.supervisor.stopAndWait(timeoutMs);
-    if (drained) this.started = false;
+    this.started = false;
     return drained;
   }
 
