@@ -150,8 +150,14 @@ export function resolveThinkingLevel(modelId: string, requested: ThinkingLevel):
 }
 
 export function isModelTemporarilyUnavailable(error: unknown): boolean {
+  const record = error && typeof error === 'object' ? (error as Record<string, unknown>) : null;
+  const response = record?.response && typeof record.response === 'object'
+    ? (record.response as Record<string, unknown>)
+    : null;
+  const status = Number(record?.statusCode ?? record?.status ?? response?.status);
   const message = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
   return (
+    status === 404 ||
     message.includes('404') ||
     message.includes('not_found') ||
     message.includes('not found') ||
