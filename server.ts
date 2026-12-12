@@ -29,6 +29,7 @@ import {
 } from './server/persistence.ts';
 import { SwarmSuperintendent } from './server/swarmSuperintendent.ts';
 import { getAiModelTelemetry } from './server/modelRouter.ts';
+import { createIpRateLimiter } from './server/rateLimit.ts';
 import { resolvePatchSpatial } from './src/audio/spatialConfig.ts';
 import {
   resolvePatchLfoMatrix,
@@ -2018,6 +2019,8 @@ class BroadcastEngine {
 export async function createApp(options: { withWebSocket?: boolean } = {}) {
   const withWebSocket = options.withWebSocket ?? true;
   const app = express();
+  // Fly terminates TLS/proxying in front of this process; use its forwarded client IP for per-client limits.
+  if (process.env.FLY_APP_NAME) app.set('trust proxy', 1);
   const configuredOrigins = [
     ...(process.env.FRONTEND_ORIGINS || '').split(','),
     process.env.APP_URL || '',
@@ -2054,6 +2057,11 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     next();
   });
   app.use(express.json({ limit: '2mb' }));
+
+  // Public AI generation endpoints consume provider quota. Keep generous limits for normal listeners
+  // while preventing a single client from exhausting the shared Gemini budget.
+  const aiGenerationLimiter = createIpRateLimiter(6, 60_000, 'AI generation limit reached. Please wait one minute before trying again.');
+  const chatLimiter = createIpRateLimiter(18, 60_000, 'Chat limit reached. Please wait before sending another message.');
 
   const server = withWebSocket ? http.createServer(app) : null;
   const wss = withWebSocket
@@ -2178,7 +2186,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     });
   });
 
-  app.post('/api/stations/found', async (req, res) => {
+  app.post('/api/stations/found', aiGenerationLimiter, async (req, res) => {
     const prompt =
       typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : undefined;
     const result = await engine.foundAiStation(prompt || undefined);
@@ -2193,7 +2201,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     });
   });
 
-  app.post('/api/stations/:stationId/evolve', async (req, res) => {
+  app.post('/api/stations/:stationId/evolve', aiGenerationLimiter, async (req, res) => {
     const stationId = req.params.stationId as StationGenre;
     if (!engine.hasStation(stationId)) {
       res.status(400).json({ error: 'Invalid station ID' });
@@ -2221,7 +2229,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     });
   });
 
-  app.post('/api/swarm/consensus-cycle', async (req, res) => {
+  app.post('/api/swarm/consensus-cycle', aiGenerationLimiter, async (req, res) => {
     const rawStation = String(req.body?.stationId || 'witchhouse') as StationGenre;
     const stationId: StationGenre = engine.hasStation(rawStation)
       ? rawStation
@@ -2253,7 +2261,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     });
   });
 
-  app.post('/api/stations/:stationId/chat', async (req, res) => {
+  app.post('/api/stations/:stationId/chat', chatLimiter, async (req, res) => {
     const stationId = req.params.stationId as StationGenre;
     if (!engine.hasStation(stationId)) {
       res.status(400).json({ error: 'Invalid station ID' });
@@ -2336,7 +2344,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     res.json({ ok: removed, djQueue: engine.djQueue });
   });
 
-  app.post('/api/dj/produce-next', async (req, res) => {
+  app.post('/api/dj/produce-next', aiGenerationLimiter, async (req, res) => {
     const rawStation = req.body?.stationId as StationGenre | undefined;
     const stationId =
       rawStation && engine.hasStation(rawStation) ? rawStation : undefined;
