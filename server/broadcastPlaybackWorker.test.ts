@@ -19,7 +19,7 @@ function fixture(options: { missing?: boolean; rejectPcm?: boolean } = {}) {
     rights: { status: 'approved', usagePermission: 'broadcast', confirmedBy: 'owner-0001', confirmedAt: new Date(0).toISOString() },
     ingestedAt: new Date(0).toISOString(),
   };
-  const calls = { complete: 0, fail: 0, enqueued: 0, decoded: 0 };
+  const calls = { complete: 0, fail: 0, enqueued: 0, decoded: 0, cleared: 0 };
   const worker = new BroadcastPlaybackWorker({
     store: {
       getAsset: async () => options.missing ? null : { asset, bytes: Buffer.from([1, 2, 3, 4]) },
@@ -37,6 +37,7 @@ function fixture(options: { missing?: boolean; rejectPcm?: boolean } = {}) {
         return true;
       },
       isMusicQueueIdle: () => idle,
+      clearMusicQueue: () => { calls.cleared += 1; idle = true; },
     },
     decode: async () => { calls.decoded += 1; return Buffer.from([0, 0, 0, 0]); },
     wait: async () => { idle = true; },
