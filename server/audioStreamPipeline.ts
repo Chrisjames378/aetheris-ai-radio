@@ -1,5 +1,5 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
-import { calculateBroadcastRetryDelay, recordStationRenderOutcome, type StationRenderHealth } from './broadcastReliability.ts';
+import { calculateBroadcastRetryDelay, isCurrentEncoderProcess, recordStationRenderOutcome, type StationRenderHealth } from './broadcastReliability.ts';
 import type { Request, Response } from 'express';
 import { normToParamValue } from '../src/audio/automationConfig.ts';
 import {
@@ -971,7 +971,7 @@ class StationStreamChannel {
 
     proc.stdout.on('data', (chunk: Buffer) => {
       // Ignore late output from an encoder that has already failed or been replaced.
-      if (client.proc !== proc || client.closed || client.res.destroyed || client.res.writableEnded) return;
+      if (!isCurrentEncoderProcess(client.proc, proc, client.closed) || client.res.destroyed || client.res.writableEnded) return;
       if (client.res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
         client.res.write(chunk);
       } else {
@@ -1101,7 +1101,7 @@ class StationStreamChannel {
     proc.stdout.on('data', (chunk: Buffer) => {
       // A failed process may still flush buffered stdout after recovery has started.
       // Never mix stale encoder frames into the replacement stream.
-      if (this.mp3Encoder !== proc) return;
+      if (!isCurrentEncoderProcess(this.mp3Encoder, proc)) return;
       this.mp3FrameRing.push(chunk);
       this.mp3FrameRingBytes += chunk.length;
       while (this.mp3FrameRingBytes > 24576 && this.mp3FrameRing.length > 1) {
