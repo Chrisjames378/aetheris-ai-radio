@@ -177,3 +177,36 @@ test('real FFmpeg decodes WAV, MP3 and OGG fixtures into bounded, non-silent ste
     assert.ok(peak > 100, format + ' decoded signal should contain audible non-zero samples');
   }
 });
+
+
+test('decoder converts stdout and stderr pipe failures into bounded process errors', async (t) => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  for (const pipe of ['stdout', 'stderr'] as const) {
+    await t.test(pipe, async () => {
+      const child = new EventEmitter() as import('node:events').EventEmitter & {
+        stdin: InstanceType<typeof PassThrough>;
+        stdout: InstanceType<typeof PassThrough>;
+        stderr: InstanceType<typeof PassThrough>;
+        killed: boolean;
+        kill: () => boolean;
+      };
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.killed = false;
+      child.kill = () => { child.killed = true; return true; };
+      child.stdin.once('finish', () => {
+        queueMicrotask(() => child[pipe].emit('error', new Error('simulated pipe failure')));
+      });
+      await assert.rejects(
+        () => decodeBroadcastAudio(new Uint8Array([1, 2, 3, 4]), 'wav', {
+          spawnProcess: (() => child) as never,
+          timeoutMs: 1_000,
+        }),
+        (error: unknown) => error instanceof AudioDecodeError && error.code === 'PROCESS_ERROR',
+      );
+      assert.equal(child.killed, true, pipe + ' failure must terminate FFmpeg');
+    });
+  }
+});
