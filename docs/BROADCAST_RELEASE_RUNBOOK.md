@@ -40,3 +40,13 @@ This runbook tracks the six release gates. A code implementation is not proof of
 ### Upload API contract (when explicitly enabled)
 
 `POST /api/broadcast/library/:stationId/:trackId` with `Authorization: Bearer <Firebase ID token>`, raw audio body and one supported Content-Type (`audio/wav`, `audio/x-wav`, `audio/mpeg`, `audio/mp3`, `audio/ogg`, `application/ogg`). Required headers: `X-Track-Title`, `X-Track-Genre`, `X-Duration-Seconds`, `X-Rights-Status` (`approved` or `on_air`), `X-Usage-Permission` (`broadcast` or `commercial`), and `X-Rights-Confirmed: true`. Owner identity is always the verified token UID; any client-supplied owner field is ignored. Upload body is capped at 25 MiB and requests are rate-limited. This is an API contract, not a currently enabled public endpoint.
+
+
+### Queue-to-stream implementation status
+
+- Added `server/audioAssetDecoder.ts`: bounded FFmpeg decoding of WAV/MP3/OGG to 44.1kHz stereo signed-16 PCM. The decoder uses a fixed argument list (no shell), stdin/stdout pipes, one decoder thread, a 45-second default timeout, 25MiB compressed-input limit and a 5-minute PCM output ceiling.
+- Added `server/audioStreamPipeline.ts` station music PCM queue and mixer. Decoded tracks are mixed into the existing station output with a reduced synthesiser bed and smoothed music gain; the pipeline exposes queue-drain and cancellation operations.
+- Added `FileBroadcastAssetStore.getAsset`, which reads only the requested owner/station path and rechecks manifest identity, byte length and SHA-256 before returning the file.
+- Added `server/broadcastPlaybackWorker.ts`: leases one queue item for eight minutes, verifies owner/station and explicit broadcast rights, decodes the stored master, submits PCM to the station mixer, waits for the queue to drain and only then marks the queue record complete. Failures are retried; if playback stalls after PCM handoff, the worker clears queued PCM before retrying to avoid replaying stale audio.
+- Added decoder and worker tests, including missing assets, rejected mixer handoff and stalled-playback cleanup. CI now includes both suites.
+- This is not yet a live integrated station worker: the worker has not been started from the server bootstrap, the queue-to-stream path has not been tested with actual FFmpeg-produced audio or listener clients, and deployment still lacks the configured persistent volume and production ACL. Do not enable public upload or claim live music broadcasting until those gates and a physical listener test pass.
