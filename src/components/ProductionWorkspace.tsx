@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { advanceProducerStage, completeProducerProject, recordProducerDecision } from '../lib/producerWorkflow';
 import { analyzeAudioBlob, type AudioAnalysis } from '../lib/audioAnalysis';
 import { EQUALIZER_BANDS, EQUALIZER_PRESETS, processAudioBlob } from '../lib/audioProcessing';
+import { renderCrossfadeBlob } from '../lib/audioCrossfade';
 import { PRODUCER_QUALITY_GATES, evaluateProducerGate, type ProducerGateEvidence } from '../lib/producerQualityGates';
 import { createProductionLink, loadProductionLink, saveProductionLink, type ProductionLink } from '../lib/productionWorkflowBridge';
 import { listMusicProjects, listMusicTracks, updateMusicTrack, type MusicProject, type MusicTrack } from '../lib/musicLibrary';
@@ -28,6 +29,10 @@ export function ProductionWorkspace() {
   const [processingId,setProcessingId] = useState('');
   const [eqGains,setEqGains] = useState<number[]>([...EQUALIZER_PRESETS.Flat]);
   const [eqPreset,setEqPreset] = useState('Flat');
+  const [crossfadeFirstId,setCrossfadeFirstId] = useState('');
+  const [crossfadeSecondId,setCrossfadeSecondId] = useState('');
+  const [crossfadeOverlap,setCrossfadeOverlap] = useState(5);
+  const [crossfadeBusy,setCrossfadeBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     const [nextProjects,nextTracks] = await Promise.all([listMusicProjects(),listMusicTracks()]);
@@ -126,6 +131,54 @@ export function ProductionWorkspace() {
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not create processed revision.');
     } finally { setProcessingId(''); }
+  };
+
+  const createDjCrossfade = async () => {
+    const first = projectTracks.find((track) => track.id === crossfadeFirstId);
+    const second = projectTracks.find((track) => track.id === crossfadeSecondId);
+    if (!first || !second || first.id === second.id || !first.projectId || first.projectId !== second.projectId) {
+      setNotice('Choose two different audio tracks from this production project.');
+      return;
+    }
+    setCrossfadeBusy(true);
+    setNotice('Rendering an equal-power DJ transition locally. Your source tracks will remain unchanged…');
+    try {
+      const audioBlob = await renderCrossfadeBlob(first.audioBlob, second.audioBlob, { overlapSeconds: crossfadeOverlap });
+      const estimatedDuration = first.durationSeconds !== null && second.durationSeconds !== null
+        ? Math.max(0, first.durationSeconds + second.durationSeconds - crossfadeOverlap)
+        : undefined;
+      const saved = await import('../lib/musicLibrary').then(({ saveMusicTrack }) => saveMusicTrack({
+        projectId: first.projectId,
+        title: `${first.title} → ${second.title} DJ Mix`.slice(0, 120),
+        genre: first.genre,
+        tempoBpm: first.tempoBpm,
+        durationSeconds: estimatedDuration,
+        key: first.key,
+        mood: 'DJ crossfade mix',
+        provider: 'Aetheris local DJ renderer',
+        providerModel: 'Equal-power cosine/sine crossfade',
+        providerPrompt: `Rendered from source tracks ${first.id} v${first.version} then ${second.id} v${second.version}; overlap ${crossfadeOverlap}s; sources preserved; rights and broadcast permission not independently verified.`,
+        licenseName: '',
+        rightsHolder: '',
+        usagePermission: 'unknown',
+        status: 'draft',
+        mimeType: 'audio/wav',
+        audioBlob,
+        artworkBlob: first.artworkBlob,
+        generatedText: '',
+      }));
+      if (link) {
+        const next = { ...link, trackIds: [...new Set([...link.trackIds, saved.id])] };
+        saveProductionLink(next);
+        setLink(next);
+      }
+      await refresh();
+      setNotice(`Rendered and saved “${saved.title}” as a new ${Math.ceil(saved.audioBytes / 1024)} KiB WAV. Source tracks were not modified; review rights before broadcast.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not render this DJ transition.');
+    } finally {
+      setCrossfadeBusy(false);
+    }
   };
 
   const analyzeTrack = async (track: MusicTrack) => {
@@ -255,6 +308,27 @@ export function ProductionWorkspace() {
         </label>
         <p className="text-[11px] text-[#84909E] sm:col-span-3">Creates a new PCM16 WAV version. Gain is peak-limited to prevent clipping; fade settings are applied to the new copy only. Original audio is preserved.</p>
       </div>
+      {projectTracks.length>=2 && <div className="mt-3 rounded-lg border border-amber-400/20 bg-black/20 p-3">
+        <h3 className="text-sm font-semibold text-white">DJ transition renderer</h3>
+        <p className="mt-1 text-[11px] text-[#84909E]">Render an audible equal-power crossfade between two saved tracks. This creates a separate WAV master; neither source is changed.</p>
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="text-xs text-[#B7C1CC]">Track A · plays first
+            <select value={crossfadeFirstId} onChange={(event)=>setCrossfadeFirstId(event.target.value)} className="mt-1 w-full rounded-md border border-white/10 bg-[#0B0D11] px-2 py-2 text-sm text-white">
+              <option value="">Choose first track</option>{projectTracks.map((track)=><option key={track.id} value={track.id}>{track.title} · v{track.version}</option>)}
+            </select>
+          </label>
+          <label className="text-xs text-[#B7C1CC]">Track B · plays second
+            <select value={crossfadeSecondId} onChange={(event)=>setCrossfadeSecondId(event.target.value)} className="mt-1 w-full rounded-md border border-white/10 bg-[#0B0D11] px-2 py-2 text-sm text-white">
+              <option value="">Choose second track</option>{projectTracks.map((track)=><option key={track.id} value={track.id}>{track.title} · v{track.version}</option>)}
+            </select>
+          </label>
+          <label className="text-xs text-[#B7C1CC] sm:col-span-2">Overlap duration (seconds)
+            <input type="number" min="0.5" max="12" step="0.5" value={crossfadeOverlap} onChange={(event)=>setCrossfadeOverlap(Number(event.target.value))} className="mt-1 w-full rounded-md border border-white/10 bg-[#0B0D11] px-2 py-2 text-sm text-white"/>
+          </label>
+        </div>
+        <button type="button" className={button+' mt-3'} disabled={crossfadeBusy||!crossfadeFirstId||!crossfadeSecondId||crossfadeFirstId===crossfadeSecondId} onClick={()=>void createDjCrossfade()}>{crossfadeBusy?'Rendering mix…':'Render DJ crossfade WAV'}</button>
+        <p className="mt-2 text-[10px] text-[#84909E]">Mobile limits: mono/stereo, matching sample rates, 10 minutes per source, 12-second maximum overlap and bounded output memory. Output permissions default to unknown.</p>
+      </div>}
       {projectTracks.length===0 ? <p className="mt-2 text-sm text-[#8995A3]">No saved audio assets are attached to this project yet. Generate a track in AI Creator and use “Start production + save master”.</p> :
       <div className="mt-3 space-y-3">{projectTracks.map((track)=><div key={track.id} className="rounded-lg border border-white/10 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2"><div><strong className="text-sm text-white">{track.title}</strong><p className="text-xs text-[#9AA4B2]">v{track.version} · {track.provider} / {track.providerModel} · {track.mimeType} · {Math.ceil(track.audioBytes/1024)} KiB</p></div><span className="text-xs text-amber-200">{track.status}</span></div>
