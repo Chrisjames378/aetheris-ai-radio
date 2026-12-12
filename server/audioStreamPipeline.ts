@@ -1235,6 +1235,10 @@ export class AudioStreamPipeline {
   private running = false;
   private timer: NodeJS.Timeout | null = null;
   private nextTickMs = 0;
+  private schedulerTickCount = 0;
+  private schedulerMissedTickCount = 0;
+  private schedulerLastTickAt = 0;
+  private schedulerMaxLagMs = 0;
 
   private readonly scratchAL = new Float32Array(BLOCK_FRAMES);
   private readonly scratchAR = new Float32Array(BLOCK_FRAMES);
@@ -1282,6 +1286,11 @@ export class AudioStreamPipeline {
     const now = Date.now();
     let ticksDue = 0;
     while (this.nextTickMs <= now && ticksDue < 2) {
+      const tickLagMs = Math.max(0, now - this.nextTickMs);
+      this.schedulerMaxLagMs = Math.max(this.schedulerMaxLagMs, tickLagMs);
+      if (tickLagMs > BLOCK_MS) this.schedulerMissedTickCount += 1;
+      this.schedulerTickCount += 1;
+      this.schedulerLastTickAt = now;
       for (const channel of this.channels.values()) {
         channel.tickBlock(
           this.scratchAL,
@@ -1336,6 +1345,12 @@ export class AudioStreamPipeline {
     return {
       running: this.running,
       channelCount: this.channels.size,
+      scheduler: {
+        tickCount: this.schedulerTickCount,
+        missedTickCount: this.schedulerMissedTickCount,
+        lastTickAt: this.schedulerLastTickAt || null,
+        maxObservedLagMs: this.schedulerMaxLagMs,
+      },
       totalHttpListeners: this.getTotalHttpListeners(),
       renderedStationCount: stationIds.filter((id) => telemetry[id].totalSecondsRendered > 0).length,
       stations: stationIds.map((stationId) => {
