@@ -108,3 +108,25 @@ test('expired playback leases are recovered after a worker crash', async () => {
     assert.equal(recovered?.attempts, 2);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+
+test('durable queue fails closed on malformed or cross-station persisted records', async () => {
+  const root = await fixture();
+  try {
+    const queue = new FileBroadcastStationQueue(root);
+    await queue.initialize();
+    const queueFile = path.join(root, 'queues', 'station_01.json');
+    const malformed = [{ queueId: '../escape', stationId: 'station_01', assetId: 'asset_01',
+      ownerId: 'owner_01', idempotencyKey: 'key_01', status: 'queued', attempts: 0,
+      createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() }];
+    await writeFile(queueFile, JSON.stringify(malformed));
+    await assert.rejects(() => queue.list('station_01'), /failed validation/);
+    await assert.rejects(() => queue.claimNext('station_01'), /failed validation/);
+    await assert.rejects(() => queue.enqueue('station_01', asset(new Uint8Array([7, 7])), 'key_02'), /failed validation/);
+    assert.deepEqual(JSON.parse(await readFile(queueFile, 'utf8')), malformed);
+
+    const crossStation = [{ ...malformed[0], queueId: 'queue_01', stationId: 'station_02' }];
+    await writeFile(queueFile, JSON.stringify(crossStation));
+    await assert.rejects(() => queue.list('station_01'), /failed validation/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
