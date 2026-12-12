@@ -275,3 +275,49 @@ export function isStationAudioSilent(rmsDb: number, silenceFloorDb = -59.9): boo
   }
   return rmsDb <= silenceFloorDb;
 }
+
+
+export interface StationSilenceMonitorState {
+  silentBlocks: number;
+  audibleBlocks: number;
+  sustainedSilence: boolean;
+}
+
+export const DEFAULT_SUSTAINED_SILENCE_BLOCKS = 25; // 1 second at 40ms per render block
+export const DEFAULT_AUDIBLE_CLEAR_BLOCKS = 3;
+
+export function createStationSilenceMonitorState(): StationSilenceMonitorState {
+  return { silentBlocks: 0, audibleBlocks: 0, sustainedSilence: false };
+}
+
+/** Require a continuous quiet interval before flagging a station; clear only after several audible blocks. */
+export function updateStationSilenceMonitor(
+  state: StationSilenceMonitorState,
+  rmsDb: number,
+  options: { silenceFloorDb?: number; sustainedBlocks?: number; clearAfterAudibleBlocks?: number } = {},
+): StationSilenceMonitorState {
+  const floor = options.silenceFloorDb ?? -59.9;
+  const sustainedBlocks = options.sustainedBlocks ?? DEFAULT_SUSTAINED_SILENCE_BLOCKS;
+  const clearAfter = options.clearAfterAudibleBlocks ?? DEFAULT_AUDIBLE_CLEAR_BLOCKS;
+  if (!Number.isInteger(state.silentBlocks) || state.silentBlocks < 0
+    || !Number.isInteger(state.audibleBlocks) || state.audibleBlocks < 0
+    || typeof state.sustainedSilence !== 'boolean'
+    || !Number.isInteger(sustainedBlocks) || sustainedBlocks < 1
+    || !Number.isInteger(clearAfter) || clearAfter < 1) {
+    throw new Error('Invalid station silence monitor state or thresholds.');
+  }
+  if (isStationAudioSilent(rmsDb, floor)) {
+    const silentBlocks = Math.min(Number.MAX_SAFE_INTEGER, state.silentBlocks + 1);
+    return {
+      silentBlocks,
+      audibleBlocks: 0,
+      sustainedSilence: state.sustainedSilence || silentBlocks >= sustainedBlocks,
+    };
+  }
+  const audibleBlocks = Math.min(Number.MAX_SAFE_INTEGER, state.audibleBlocks + 1);
+  return {
+    silentBlocks: 0,
+    audibleBlocks,
+    sustainedSilence: audibleBlocks >= clearAfter ? false : state.sustainedSilence,
+  };
+}
