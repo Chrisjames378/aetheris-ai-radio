@@ -108,3 +108,112 @@ test('zero-length history disables repeat exclusion as configured', async () => 
   const batch = await replenisher.replenish();
   assert.deepEqual(batch.tracks.map((item) => item.id), ['played']);
 });
+
+
+test('automatic controller tops up a low queue and records each current track once', async () => {
+  const { AutomaticBroadcastQueueController, BroadcastQueueReplenisher } = await import('./radioQueueReplenishment.ts');
+  const library = [track({ id: 'queued-a' }), track({ id: 'queued-b' }), track({ id: 'next-a' }), track({ id: 'next-b' })];
+  const listeners = new Set<(snapshot: any) => void>();
+  const queue = ['queued-a', 'queued-b'];
+  const appended: string[] = [];
+  const played: string[] = [];
+  const replenisher = new BroadcastQueueReplenisher({ loadTracks: async () => library as never[] });
+  const originalRecord = replenisher.recordPlayed.bind(replenisher);
+  replenisher.recordPlayed = (id: string) => { played.push(id); originalRecord(id); };
+  const playback = {
+    getQueuedTrackIds: () => [...queue],
+    appendTracks: async (items: readonly { id: string }[]) => { appended.push(...items.map((item) => item.id)); queue.push(...items.map((item) => item.id)); },
+    subscribe: (listener: (snapshot: any) => void) => { listeners.add(listener); listener({ status: 'idle', currentTrackId: null, trackCount: 2 }); return () => listeners.delete(listener); },
+    emit: (snapshot: any) => { for (const listener of listeners) listener(snapshot); },
+  };
+  const controller = new AutomaticBroadcastQueueController(playback, replenisher, { lowWaterMark: 2, targetQueueSize: 4 });
+  playback.emit({ status: 'playing', currentTrackId: 'queued-a', trackCount: 2 });
+  playback.emit({ status: 'playing', currentTrackId: 'queued-a', trackCount: 2 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(appended, ['next-a', 'next-b']);
+  assert.deepEqual(played, ['queued-a']);
+  assert.equal(controller.getStatus().state, 'appended');
+  controller.dispose();
+});
+
+test('automatic controller waits while queue is above low-water mark', async () => {
+  const { AutomaticBroadcastQueueController, BroadcastQueueReplenisher } = await import('./radioQueueReplenishment.ts');
+  let reads = 0;
+  const replenisher = new BroadcastQueueReplenisher({ loadTracks: async () => { reads += 1; return [track()] as never[]; } });
+  const listeners = new Set<(snapshot: any) => void>();
+  const playback = {
+    getQueuedTrackIds: () => ['a', 'b', 'c'],
+    appendTracks: async () => { throw new Error('Should not append'); },
+    subscribe: (listener: (snapshot: any) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    emit: (snapshot: any) => { for (const listener of listeners) listener(snapshot); },
+  };
+  const controller = new AutomaticBroadcastQueueController(playback, replenisher, { lowWaterMark: 2 });
+  playback.emit({ status: 'playing', currentTrackId: 'a', trackCount: 3 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(reads, 0);
+  controller.dispose();
+});
+
+test('automatic controller latches exhaustion and does not repeatedly scan the library', async () => {
+  const { AutomaticBroadcastQueueController, BroadcastQueueReplenisher } = await import('./radioQueueReplenishment.ts');
+  let reads = 0;
+  const replenisher = new BroadcastQueueReplenisher({ loadTracks: async () => { reads += 1; return [] as never[]; } });
+  const listeners = new Set<(snapshot: any) => void>();
+  const playback = {
+    getQueuedTrackIds: () => ['only'],
+    appendTracks: async () => undefined,
+    subscribe: (listener: (snapshot: any) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    emit: (snapshot: any) => { for (const listener of listeners) listener(snapshot); },
+  };
+  const controller = new AutomaticBroadcastQueueController(playback, replenisher, { lowWaterMark: 1 });
+  playback.emit({ status: 'playing', currentTrackId: 'only', trackCount: 1 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  playback.emit({ status: 'playing', currentTrackId: 'only', trackCount: 1 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(reads, 1);
+  assert.equal(controller.getStatus().state, 'exhausted');
+  controller.dispose();
+});
+
+test('automatic controller reports append failures and does not spin retrying', async () => {
+  const { AutomaticBroadcastQueueController, BroadcastQueueReplenisher } = await import('./radioQueueReplenishment.ts');
+  let attempts = 0;
+  const replenisher = new BroadcastQueueReplenisher({ loadTracks: async () => [track({ id: 'next' })] as never[] });
+  const listeners = new Set<(snapshot: any) => void>();
+  const playback = {
+    getQueuedTrackIds: () => ['current'],
+    appendTracks: async () => { attempts += 1; throw new Error('Late crossfade'); },
+    subscribe: (listener: (snapshot: any) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    emit: (snapshot: any) => { for (const listener of listeners) listener(snapshot); },
+  };
+  const controller = new AutomaticBroadcastQueueController(playback, replenisher, { lowWaterMark: 1 });
+  playback.emit({ status: 'playing', currentTrackId: 'current', trackCount: 1 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  playback.emit({ status: 'playing', currentTrackId: 'current', trackCount: 1 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(attempts, 1);
+  assert.equal(controller.getStatus().state, 'error');
+  assert.match(controller.getStatus().error ?? '', /Late crossfade/);
+  controller.dispose();
+});
+
+test('automatic controller disposal during library loading prevents late append', async () => {
+  const { AutomaticBroadcastQueueController, BroadcastQueueReplenisher } = await import('./radioQueueReplenishment.ts');
+  let resolveLibrary!: (items: never[]) => void;
+  const replenisher = new BroadcastQueueReplenisher({ loadTracks: () => new Promise((resolve) => { resolveLibrary = resolve; }) });
+  const listeners = new Set<(snapshot: any) => void>();
+  let appends = 0;
+  const playback = {
+    getQueuedTrackIds: () => ['current'],
+    appendTracks: async () => { appends += 1; },
+    subscribe: (listener: (snapshot: any) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    emit: (snapshot: any) => { for (const listener of listeners) listener(snapshot); },
+  };
+  const controller = new AutomaticBroadcastQueueController(playback, replenisher, { lowWaterMark: 1 });
+  playback.emit({ status: 'playing', currentTrackId: 'current', trackCount: 1 });
+  controller.dispose();
+  resolveLibrary([track({ id: 'next' })] as never[]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(appends, 0);
+  assert.equal(controller.getStatus().state, 'disposed');
+});
