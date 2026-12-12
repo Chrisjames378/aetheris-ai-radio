@@ -22,6 +22,49 @@ const HOSTS = [
   { modelId: 'H-118', name: 'Lumen', role: 'Music Curator and Co-host', voiceName: 'Kore' as const, voiceStyle: 'Warm, expressive music-focused co-host' },
 ] as const;
 
+function buildGenreSteps(seed: SynthPatch, id: AdditionalStationId): SynthPatch['steps'] {
+  const patterns: Record<AdditionalStationId, Pick<SynthPatch['steps'], 'kick' | 'snare' | 'hat' | 'bass' | 'lead'>> = {
+    drum_and_bass: {
+      kick: [1, 0, 0.45, 0, 0, 0.65, 0, 0.3, 1, 0, 0.45, 0, 0, 0.65, 0, 0.3],
+      snare: [0, 0, 0, 0, 1, 0, 0, 0.35, 0, 0, 0, 0, 1, 0, 0, 0.35],
+      hat: [0.7, 0.3, 0.85, 0.35, 0.65, 0.4, 0.9, 0.35, 0.7, 0.3, 0.85, 0.35, 0.65, 0.4, 0.9, 0.35],
+      bass: [0, null, 3, null, 5, null, 3, null, 0, null, 7, null, 5, null, 3, null],
+      lead: [7, null, 9, 11, null, 9, null, 7, 5, null, 7, 9, null, 7, null, 5],
+    },
+    dubstep: {
+      kick: [1, 0, 0, 0.25, 0, 0, 0.55, 0, 1, 0, 0, 0.25, 0, 0, 0.55, 0],
+      snare: [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
+      hat: [0.65, 0, 0.35, 0, 0.75, 0, 0.4, 0, 0.65, 0, 0.35, 0, 0.75, 0, 0.4, 0],
+      bass: [0, null, null, 3, null, 5, null, null, 0, null, 7, null, null, 5, null, 3],
+      lead: [7, null, null, 9, null, 11, null, 9, 7, null, null, 5, null, 7, null, 5],
+    },
+    chillstep: {
+      kick: [0.8, 0, 0, 0, 0, 0, 0.35, 0, 0.75, 0, 0, 0, 0, 0, 0.3, 0],
+      snare: [0, 0, 0, 0, 0.7, 0, 0, 0, 0, 0, 0, 0, 0.65, 0, 0, 0],
+      hat: [0.35, 0, 0.25, 0, 0.4, 0, 0.25, 0, 0.35, 0, 0.25, 0, 0.4, 0, 0.25, 0],
+      bass: [0, null, null, null, 3, null, null, null, 5, null, null, null, 4, null, null, null],
+      lead: [7, null, 9, null, null, 11, null, 9, 7, null, 5, null, null, 7, null, 5],
+    },
+    chill: {
+      kick: [0.45, 0, 0, 0, 0, 0, 0.2, 0, 0.4, 0, 0, 0, 0, 0, 0.2, 0],
+      snare: [0, 0, 0, 0, 0.25, 0, 0, 0, 0, 0, 0, 0, 0.25, 0, 0, 0],
+      hat: [0.18, 0, 0.12, 0, 0.18, 0, 0.12, 0, 0.18, 0, 0.12, 0, 0.18, 0, 0.12, 0],
+      bass: [0, null, null, null, null, null, 3, null, 5, null, null, null, null, null, 4, null],
+      lead: [7, null, null, 9, null, null, null, null, 5, null, null, 7, null, null, null, null],
+    },
+  };
+  const selected = patterns[id];
+  return {
+    ...seed.steps,
+    kick: [...selected.kick],
+    snare: [...selected.snare],
+    hat: [...selected.hat],
+    bass: [...selected.bass],
+    lead: [...selected.lead],
+    padChords: seed.steps.padChords.map((chord) => [...chord]),
+  };
+}
+
 function buildStationPatch(seed: SynthPatch, id: AdditionalStationId, title: string, bpm: number, swing: number, note: string): SynthPatch {
   return {
     ...seed,
@@ -31,14 +74,7 @@ function buildStationPatch(seed: SynthPatch, id: AdditionalStationId, title: str
     swing,
     authorModels: ['H-289 · Pulse', 'H-118 · Lumen'],
     evolutionNote: note,
-    steps: {
-      kick: [...seed.steps.kick],
-      snare: [...seed.steps.snare],
-      hat: [...seed.steps.hat],
-      bass: [...seed.steps.bass],
-      lead: [...seed.steps.lead],
-      padChords: seed.steps.padChords.map((chord) => [...chord]),
-    },
+    steps: buildGenreSteps(seed, id),
     automation: seed.automation ? Object.fromEntries(
       Object.entries(seed.automation).map(([key, lane]) => [key, lane ? { ...lane, points: [...lane.points] } : lane])
     ) : undefined,
