@@ -15,7 +15,9 @@ export interface BroadcastRuntimeOptions {
   firebase: FirebaseTokenVerifierOptions;
   authorizeStation: BroadcastIngestDependencies['authorize'];
   pipeline: ConstructorParameters<typeof BroadcastPlaybackWorker>[0]['pipeline'];
-  onWorkerError?: (stationId: StationGenre, error: unknown) => void;\n  /** Optional decoder injection for deterministic integration tests. Production defaults to FFmpeg. */\n  decode?: BroadcastPlaybackWorkerDependencies['decode'];
+  onWorkerError?: (stationId: StationGenre, error: unknown) => void;
+  /** Optional decoder injection for deterministic integration tests. Production defaults to FFmpeg. */
+  decode?: BroadcastPlaybackWorkerDependencies['decode'];
 }
 
 /**
