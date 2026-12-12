@@ -102,6 +102,39 @@ export function getModelRoute(task: AiTask): ModelRoute {
   return { task, primary, fallbacks, thinkingLevel: route.thinkingLevel, rationale: route.rationale };
 }
 
+export function getModelCandidates(task: AiTask, preferredModel?: string): string[] {
+  const route = getModelRoute(task);
+  const primary = preferredModel?.trim() || route.primary;
+  const fallbacks = [...new Set([route.primary, ...route.fallbacks])]
+    .filter((modelId) => modelId && modelId !== primary);
+  const originalOrder = new Map(fallbacks.map((modelId, index) => [modelId, index]));
+  const now = Date.now();
+
+  fallbacks.sort((a, b) => {
+    const aStats = stats.get(a);
+    const bStats = stats.get(b);
+    const aCooling = Boolean(aStats && aStats.cooldownUntil > now);
+    const bCooling = Boolean(bStats && bStats.cooldownUntil > now);
+    if (aCooling !== bCooling) return aCooling ? 1 : -1;
+
+    const aHasHistory = Boolean(aStats?.attempts);
+    const bHasHistory = Boolean(bStats?.attempts);
+    if (aHasHistory && bHasHistory) {
+      const aSuccessRate = aStats!.successes / aStats!.attempts;
+      const bSuccessRate = bStats!.successes / bStats!.attempts;
+      if (aSuccessRate !== bSuccessRate) return bSuccessRate - aSuccessRate;
+
+      const aLatency = aStats!.totalLatencyMs / aStats!.attempts;
+      const bLatency = bStats!.totalLatencyMs / bStats!.attempts;
+      if (aLatency !== bLatency) return aLatency - bLatency;
+    }
+
+    return (originalOrder.get(a) ?? 0) - (originalOrder.get(b) ?? 0);
+  });
+
+  return [primary, ...fallbacks];
+}
+
 export function resolveThinkingLevel(modelId: string, requested: ThinkingLevel): ThinkingLevel {
   const model = modelId.toLowerCase();
   if (model.includes('gemini-4-carbon') || model.includes('gemini-4-argon')) {
@@ -186,8 +219,8 @@ export function getAiModelTelemetry() {
   }));
   return {
     provider: 'Google Gemini',
-    routingMode: 'capability-aware with ordered fallback',
-    telemetryScope: 'since process start; in-memory only',
+    routingMode: 'capability-aware with health-scored fallback ordering',
+    telemetryScope: 'since process start; in-memory only; resets on server restart',
     specialistLayer: {
       logicalAgents: 512,
       note: 'The 512 H-### entries are logical specialist roles in the application registry. They are orchestrated through the runtime model routes below; they are not 512 separately provisioned Gemini model instances.',
