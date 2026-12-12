@@ -1471,6 +1471,7 @@ export class AudioStreamPipeline {
   private schedulerMaxLagMs = 0;
   private stationTickHealth = new Map<StationGenre, StationRenderHealth>();
   private stationRenderRecoveryAttempts = new Map<StationGenre, number>();
+  private stationSilenceRecoveryAttempts = new Set<StationGenre>();
 
   private readonly scratchAL = new Float32Array(BLOCK_FRAMES);
   private readonly scratchAR = new Float32Array(BLOCK_FRAMES);
@@ -1545,6 +1546,16 @@ export class AudioStreamPipeline {
             this.scratchBL,
             this.scratchBR
           );
+          const deliveryHealth = channel.getDeliveryHealth();
+          if (deliveryHealth.sustainedAudioSilence && channel.getTelemetry().activeHttpListeners > 0) {
+            if (!this.stationSilenceRecoveryAttempts.has(stationId)) {
+              this.stationSilenceRecoveryAttempts.add(stationId);
+              channel.recoverRenderState();
+              console.warn(`[Stream ${stationId}] rebuilt synth state after sustained silent output with active listeners.`);
+            }
+          } else if (!deliveryHealth.sustainedAudioSilence) {
+            this.stationSilenceRecoveryAttempts.delete(stationId);
+          }
           const health = this.stationTickHealth.get(stationId);
           if (health) {
             this.stationTickHealth.set(
