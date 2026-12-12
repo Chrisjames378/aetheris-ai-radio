@@ -1,5 +1,5 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
-import { calculateBroadcastRetryDelay } from './broadcastReliability.ts';
+import { calculateBroadcastRetryDelay, recordStationRenderOutcome, type StationRenderHealth } from './broadcastReliability.ts';
 import type { Request, Response } from 'express';
 import { normToParamValue } from '../src/audio/automationConfig.ts';
 import {
@@ -1367,13 +1367,7 @@ export class AudioStreamPipeline {
   private schedulerMissedTickCount = 0;
   private schedulerLastTickAt = 0;
   private schedulerMaxLagMs = 0;
-  private stationTickHealth = new Map<StationGenre, {
-    totalFailures: number;
-    consecutiveFailures: number;
-    lastFailureAt: number | null;
-    lastLoggedAt: number | null;
-    lastError: string | null;
-  }>();
+  private stationTickHealth = new Map<StationGenre, StationRenderHealth>();
 
   private readonly scratchAL = new Float32Array(BLOCK_FRAMES);
   private readonly scratchAR = new Float32Array(BLOCK_FRAMES);
@@ -1435,27 +1429,25 @@ export class AudioStreamPipeline {
             this.scratchBR
           );
           const health = this.stationTickHealth.get(stationId);
-          if (health && health.consecutiveFailures > 0) {
-            health.consecutiveFailures = 0;
-            health.lastError = null;
+          if (health) {
+            this.stationTickHealth.set(
+              stationId,
+              recordStationRenderOutcome(health, { type: 'success' }).health,
+            );
           }
         } catch (error) {
-          const previous = this.stationTickHealth.get(stationId) ?? {
-            totalFailures: 0,
-            consecutiveFailures: 0,
-            lastFailureAt: null,
-            lastLoggedAt: null,
-            lastError: null,
-          };
-          previous.totalFailures += 1;
-          previous.consecutiveFailures += 1;
-          previous.lastFailureAt = now;
-          previous.lastError = (error instanceof Error ? error.message : 'Unknown station render failure').slice(0, 200);
-          if (previous.lastLoggedAt === null || now - previous.lastLoggedAt >= 30_000) {
-            console.error(`[Stream ${stationId}] station render tick failed (${previous.consecutiveFailures} consecutive): ${previous.lastError}`);
-            previous.lastLoggedAt = now;
+          const outcome = recordStationRenderOutcome(
+            this.stationTickHealth.get(stationId) ?? null,
+            {
+              type: 'failure',
+              at: now,
+              reason: error instanceof Error ? error.message : 'Unknown station render failure',
+            },
+          );
+          this.stationTickHealth.set(stationId, outcome.health);
+          if (outcome.shouldLog) {
+            console.error(`[Stream ${stationId}] station render tick failed (${outcome.health.consecutiveFailures} consecutive): ${outcome.health.lastError}`);
           }
-          this.stationTickHealth.set(stationId, previous);
           // A single station fault must not abort the shared scheduler or starve other stations.
           this.scratchAL.fill(0);
           this.scratchAR.fill(0);
