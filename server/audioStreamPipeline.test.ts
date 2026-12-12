@@ -550,3 +550,94 @@ test('pipeline shutdown closes live MP3 and OGG listeners and terminates encoder
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+
+for (const formatCase of [
+  { format: 'mp3' as const, contentType: 'audio/mpeg', minimumBytes: 512 },
+  { format: 'ogg' as const, contentType: 'audio/ogg', minimumBytes: 256 },
+]) {
+  test(`${formatCase.format.toUpperCase()} listener can disconnect and reconnect without starving the station`, {
+    skip: !ffmpegAvailableForStreamTests,
+    timeout: 25_000,
+  }, async () => {
+    const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
+    const app = express();
+    app.get('/stream', (req, res) => {
+      pipeline.attachHttpStream(
+        'witchhouse',
+        req as unknown as Request,
+        res as unknown as Response,
+        formatCase.format,
+        'Nocturne Veil',
+        'WitchHouse',
+      );
+    });
+    const server = createServer(app);
+    const requests: ClientRequest[] = [];
+    const responses: IncomingMessage[] = [];
+    pipeline.start();
+
+    const connect = async () => {
+      const address = server.address();
+      assert.ok(address && typeof address !== 'string');
+      const response = await new Promise<IncomingMessage>((resolve, reject) => {
+        const request = httpGet({ host: '127.0.0.1', port: address.port, path: '/stream' }, resolve);
+        requests.push(request);
+        request.setTimeout(8_000, () => reject(new Error(`${formatCase.format} reconnect timed out`)));
+        request.once('error', reject);
+      });
+      responses.push(response);
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.headers['content-type'], formatCase.contentType);
+      return response;
+    };
+
+    const waitForAudio = async (response: IncomingMessage) => {
+      await new Promise<void>((resolve, reject) => {
+        let bytes = 0;
+        const timer = setTimeout(() => reject(new Error(`${formatCase.format} reconnect received no encoded audio`)), 10_000);
+        response.on('data', (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes >= formatCase.minimumBytes) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+        response.once('error', (error) => {
+          clearTimeout(timer);
+          reject(error);
+        });
+      });
+    };
+
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const first = await connect();
+      await waitForAudio(first);
+      requests[0]?.destroy();
+      first.destroy();
+
+      const closeDeadline = Date.now() + 3_000;
+      while (pipeline.getTelemetryMap().witchhouse.activeHttpListeners !== 0 && Date.now() < closeDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.equal(pipeline.getTelemetryMap().witchhouse.activeHttpListeners, 0);
+
+      const second = await connect();
+      await waitForAudio(second);
+      assert.equal(pipeline.getTelemetryMap().witchhouse.activeHttpListeners, 1);
+      if (formatCase.format === 'mp3') assert.equal(pipeline.getTelemetryMap().witchhouse.mp3EncoderActive, true);
+      else assert.equal(pipeline.getTelemetryMap().witchhouse.oggEncoderActive, true);
+    } finally {
+      for (const request of requests) request.destroy();
+      for (const response of responses) response.destroy();
+      const cleanupDeadline = Date.now() + 3_000;
+      while (pipeline.getTelemetryMap().witchhouse.activeHttpListeners > 0 && Date.now() < cleanupDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      pipeline.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+}
