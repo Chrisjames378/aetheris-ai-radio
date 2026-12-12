@@ -182,13 +182,14 @@ export function recordModelAttempt(
   errorMessage?: string
 ): void {
   const entry = getStats(modelId);
+  const safeLatencyMs = Number.isFinite(latencyMs) ? Math.max(0, latencyMs) : 0;
   entry.attempts += 1;
-  entry.totalLatencyMs += Math.max(0, latencyMs);
+  entry.totalLatencyMs += safeLatencyMs;
   entry.lastUsedAt = Date.now();
   entry.tasks[task] = (entry.tasks[task] ?? 0) + 1;
   const taskEntry = entry.taskStats[task] ?? { attempts: 0, successes: 0, failures: 0, totalLatencyMs: 0 };
   taskEntry.attempts += 1;
-  taskEntry.totalLatencyMs += Math.max(0, latencyMs);
+  taskEntry.totalLatencyMs += safeLatencyMs;
   if (outcome === 'success') taskEntry.successes += 1;
   else taskEntry.failures += 1;
   entry.taskStats[task] = taskEntry;
