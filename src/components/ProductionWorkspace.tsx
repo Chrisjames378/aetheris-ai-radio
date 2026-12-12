@@ -68,6 +68,7 @@ export function ProductionWorkspace() {
   const project = projects.find((item) => item.id === selectedId) ?? null;
   const projectTracks = useMemo(() => tracks.filter((track) => track.projectId === selectedId), [tracks,selectedId]);
   const availableDjGenres = useMemo(() => [...new Set(projectTracks.map((track)=>track.genre.trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b)), [projectTracks]);
+  useEffect(() => { if (djReplenishmentGenre && !availableDjGenres.includes(djReplenishmentGenre)) setDjReplenishmentGenre(''); }, [availableDjGenres,djReplenishmentGenre]);
   const automaticQueue = useMemo(() => planAutomaticDjQueue(projectTracks.map((track) => ({
     id: track.id, title: track.title, tempoBpm: track.tempoBpm, key: track.key,
     energy: djEnergyByTrack[track.id] ?? null, durationSeconds: track.durationSeconds, genre: track.genre,
