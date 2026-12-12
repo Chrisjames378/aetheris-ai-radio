@@ -36,6 +36,7 @@ for (const format of ['mp3', 'ogg'] as const) {
     const spawnEncoder = (() => {
       const process = new FakeEncoderProcess();
       processes.push(process);
+      setImmediate(() => process.stdout.write(Buffer.from([0x01])));
       return process;
     }) as unknown as typeof import('node:child_process').spawn;
     const pipeline = new AudioStreamPipeline(INITIAL_PATCHES, spawnEncoder);
