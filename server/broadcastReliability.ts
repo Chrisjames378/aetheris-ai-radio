@@ -199,3 +199,25 @@ export function isCurrentEncoderProcess<T extends object>(
 ): boolean {
   return !closed && activeProcess === sourceProcess;
 }
+
+
+export type EncoderRecoveryDecision = 'retry' | 'exhausted' | 'no-listeners';
+
+/** Decide whether a failed encoder should be restarted for active listeners. */
+export function decideEncoderRecovery(
+  listenerCount: number,
+  attempts: number,
+  maxAttempts = 5,
+): EncoderRecoveryDecision {
+  if (!Number.isInteger(listenerCount) || listenerCount < 0) {
+    throw new Error('Encoder listener count must be a non-negative integer.');
+  }
+  if (!Number.isInteger(attempts) || attempts < 0) {
+    throw new Error('Encoder recovery attempts must be a non-negative integer.');
+  }
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 20) {
+    throw new Error('Encoder maximum recovery attempts must be between 1 and 20.');
+  }
+  if (listenerCount === 0) return 'no-listeners';
+  return attempts >= maxAttempts ? 'exhausted' : 'retry';
+}
