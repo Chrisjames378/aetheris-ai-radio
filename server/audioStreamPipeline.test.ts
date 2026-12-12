@@ -397,3 +397,79 @@ for (const codecCase of [
     }
   });
 }
+
+
+test('MP3 and OGG listeners sustain concurrent station playback without stream starvation', {
+  skip: !ffmpegAvailableForStreamTests,
+  timeout: 25_000,
+}, async () => {
+  const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
+  const app = express();
+  app.get('/stream/:format', (req, res) => {
+    const format = req.params.format === 'ogg' ? 'ogg' : 'mp3';
+    pipeline.attachHttpStream(
+      'witchhouse',
+      req as unknown as Request,
+      res as unknown as Response,
+      format,
+      'Nocturne Veil',
+      'WitchHouse',
+    );
+  });
+  const server = createServer(app);
+  const clients: ClientRequest[] = [];
+  const responses: IncomingMessage[] = [];
+  pipeline.start();
+
+  const connect = async (format: 'mp3' | 'ogg') => {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const request = httpGet(
+        { host: '127.0.0.1', port: address.port, path: `/stream/${format}` },
+        resolve,
+      );
+      clients.push(request);
+      request.setTimeout(8_000, () => reject(new Error(`${format} soak listener timed out`)));
+      request.once('error', reject);
+    });
+    responses.push(response);
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.headers['content-type'], format === 'mp3' ? 'audio/mpeg' : 'audio/ogg');
+    return response;
+  };
+
+  try {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const [mp3, ogg] = await Promise.all([connect('mp3'), connect('ogg')]);
+    const counts = new Map<IncomingMessage, number>([[mp3, 0], [ogg, 0]]);
+    const streamErrors: Error[] = [];
+    for (const response of [mp3, ogg]) {
+      response.on('data', (chunk: Buffer) => {
+        counts.set(response, (counts.get(response) ?? 0) + chunk.length);
+      });
+      response.on('error', (error) => streamErrors.push(error));
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+    assert.deepEqual(streamErrors, [], 'neither codec listener should error during the soak window');
+    assert.ok((counts.get(mp3) ?? 0) >= 8_000, 'MP3 listener should receive sustained encoded audio');
+    assert.ok((counts.get(ogg) ?? 0) >= 4_000, 'OGG listener should receive sustained encoded audio');
+
+    const telemetry = pipeline.getTelemetryMap().witchhouse;
+    assert.equal(telemetry.activeHttpListeners, 2);
+    assert.equal(telemetry.mp3EncoderActive, true);
+    assert.equal(telemetry.oggEncoderActive, true);
+    assert.ok(telemetry.totalSecondsRendered >= 4, 'station scheduler should keep rendering during playback');
+  } finally {
+    for (const request of clients) request.destroy();
+    for (const response of responses) response.destroy();
+    const cleanupDeadline = Date.now() + 2_000;
+    while (pipeline.getTelemetryMap().witchhouse.activeHttpListeners > 0 && Date.now() < cleanupDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    pipeline.stop();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
