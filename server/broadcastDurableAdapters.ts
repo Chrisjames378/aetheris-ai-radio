@@ -13,6 +13,7 @@ export interface DurableBroadcastQueueRecord {
   attempts: number;
   createdAt: string;
   updatedAt: string;
+  leaseExpiresAt?: string | null;
 }
 
 const SAFE_ID = /^[a-zA-Z0-9_-]{2,128}$/;
@@ -181,8 +182,7 @@ export class FileBroadcastStationQueue implements BroadcastStationQueue {
       await writeAtomic(file, JSON.stringify(records));
     });
   }
-  async list(stationId: string): Promise<DurableBroadcastQueueRecord[]> {
-    const file = this.queuePath(stationId);
+  private async readRecords(file: string): Promise<DurableBroadcastQueueRecord[]> {
     try {
       const parsed: unknown = JSON.parse(await readFile(file, 'utf8'));
       if (!Array.isArray(parsed)) throw new Error('Station queue file is malformed.');
@@ -191,5 +191,64 @@ export class FileBroadcastStationQueue implements BroadcastStationQueue {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw error;
     }
+  }
+  async list(stationId: string): Promise<DurableBroadcastQueueRecord[]> {
+    return this.readRecords(this.queuePath(stationId));
+  }
+  async claimNext(stationId: string, leaseMs = 60_000, maxAttempts = 3): Promise<DurableBroadcastQueueRecord | null> {
+    if (!Number.isInteger(leaseMs) || leaseMs < 5_000 || leaseMs > 10 * 60_000) throw new Error('Queue lease must be between 5 seconds and 10 minutes.');
+    if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) throw new Error('Queue max attempts must be between 1 and 10.');
+    const file = this.queuePath(stationId);
+    return withFileLock(`${file}.lock`, async () => {
+      const records = await this.readRecords(file);
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      for (const record of records) {
+        if (record.status === 'playing' && record.leaseExpiresAt && Date.parse(record.leaseExpiresAt) <= nowMs) {
+          record.status = record.attempts >= maxAttempts ? 'failed' : 'queued';
+          record.leaseExpiresAt = null;
+          record.updatedAt = now;
+        }
+      }
+      const next = records.find((record) => record.status === 'queued');
+      if (!next) {
+        await writeAtomic(file, JSON.stringify(records));
+        return null;
+      }
+      next.status = 'playing';
+      next.attempts += 1;
+      next.leaseExpiresAt = new Date(nowMs + leaseMs).toISOString();
+      next.updatedAt = now;
+      await writeAtomic(file, JSON.stringify(records));
+      return { ...next };
+    });
+  }
+  async complete(stationId: string, queueId: string): Promise<void> {
+    await this.updateClaim(stationId, queueId, 'completed');
+  }
+  async fail(stationId: string, queueId: string, maxAttempts = 3): Promise<void> {
+    if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) throw new Error('Queue max attempts must be between 1 and 10.');
+    const file = this.queuePath(stationId);
+    await withFileLock(`${file}.lock`, async () => {
+      const records = await this.readRecords(file);
+      const record = records.find((item) => item.queueId === queueId);
+      if (!record || record.status !== 'playing') throw new Error('Only a currently leased queue item can be failed.');
+      record.status = record.attempts >= maxAttempts ? 'failed' : 'queued';
+      record.leaseExpiresAt = null;
+      record.updatedAt = new Date().toISOString();
+      await writeAtomic(file, JSON.stringify(records));
+    });
+  }
+  private async updateClaim(stationId: string, queueId: string, status: 'completed'): Promise<void> {
+    const file = this.queuePath(stationId);
+    await withFileLock(`${file}.lock`, async () => {
+      const records = await this.readRecords(file);
+      const record = records.find((item) => item.queueId === queueId);
+      if (!record || record.status !== 'playing') throw new Error('Only a currently leased queue item can be completed.');
+      record.status = status;
+      record.leaseExpiresAt = null;
+      record.updatedAt = new Date().toISOString();
+      await writeAtomic(file, JSON.stringify(records));
+    });
   }
 }
