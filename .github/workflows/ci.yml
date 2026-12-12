@@ -42,3 +42,6 @@ jobs:
 
       - name: Production frontend build
         run: bun run build
+
+      - name: Fly production container build
+        run: docker build --tag aetheris-ai-radio:ci .
