@@ -8,6 +8,7 @@ export interface ProducerWorkspaceDraft {
 export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem(key: string): void;
 }
 export type DraftLoadResult =
   | { ok: true; draft: ProducerWorkspaceDraft | null }
@@ -75,5 +76,14 @@ export function saveProducerWorkspace(storage: StorageLike, draft: ProducerWorks
     return { ok: true };
   } catch {
     return { ok: false, error: 'Browser storage is unavailable or full; your current workspace remains open but may not survive a reload.' };
+  }
+}
+
+export function clearProducerWorkspace(storage: StorageLike): { ok: true } | { ok: false; error: string } {
+  try {
+    storage.removeItem(STORAGE_KEY);
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Could not clear the saved draft; the existing data was left untouched.' };
   }
 }
