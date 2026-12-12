@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   getModelRoute,
+  getModelCandidates,
+  recordModelAttempt,
+  coolDownModel,
   isModelTemporarilyUnavailable,
   resolveThinkingLevel,
 } from './modelRouter.ts';
@@ -67,4 +70,31 @@ test('recognises unavailable or retired model identifiers for safe fallback', ()
   assert.equal(isModelTemporarilyUnavailable(new Error('404 NOT_FOUND: model not found')), true);
   assert.equal(isModelTemporarilyUnavailable(new Error('unknown model gemini-x')), true);
   assert.equal(isModelTemporarilyUnavailable(new Error('403 PERMISSION_DENIED')), false);
+});
+
+test('keeps the task primary first and ranks healthy fallbacks by success rate then latency', () => {
+  withCleanModelOverrides(() => {
+    const route = getModelRoute('broadcast');
+    const [slowerFallback, fasterFallback] = route.fallbacks;
+    recordModelAttempt(slowerFallback, 'broadcast', 'failure', 900);
+    recordModelAttempt(slowerFallback, 'broadcast', 'success', 900);
+    recordModelAttempt(fasterFallback, 'broadcast', 'success', 120);
+    recordModelAttempt(fasterFallback, 'broadcast', 'success', 100);
+
+    const candidates = getModelCandidates('broadcast');
+    assert.equal(candidates[0], route.primary);
+    assert.equal(candidates[1], fasterFallback);
+  });
+});
+
+test('moves cooling fallback models behind available models', () => {
+  withCleanModelOverrides(() => {
+    const route = getModelRoute('evaluation');
+    const coolingFallback = route.fallbacks[0];
+    const availableFallback = route.fallbacks[1];
+    coolDownModel(coolingFallback, 60_000, 'test cooldown');
+
+    const candidates = getModelCandidates('evaluation');
+    assert.ok(candidates.indexOf(availableFallback) < candidates.indexOf(coolingFallback));
+  });
 });
