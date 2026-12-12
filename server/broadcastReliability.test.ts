@@ -151,3 +151,12 @@ test('station render recovery is thresholded and bounded per failure streak', ()
   assert.equal(shouldRecoverStationRender(4, 1, 4, 2), true);
   assert.throws(() => shouldRecoverStationRender(-1, 0));
 });
+
+
+test('encoder retry budget resets only after sustained healthy runtime', () => {
+  assert.equal(hasEncoderBeenStable(1_000, 10_999), false);
+  assert.equal(hasEncoderBeenStable(1_000, 11_000), true);
+  assert.equal(hasEncoderBeenStable(1_000, 31_000, 30_000), true);
+  assert.throws(() => hasEncoderBeenStable(2_000, 1_000));
+  assert.throws(() => hasEncoderBeenStable(1_000, 2_000, 0));
+});
