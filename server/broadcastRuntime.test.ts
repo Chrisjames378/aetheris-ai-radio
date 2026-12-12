@@ -17,6 +17,7 @@ function options(dataDirectory: string) {
       isMusicQueueIdle: () => true,
       clearMusicQueue: () => undefined,
     },
+    decode: async () => Buffer.from([1, 2, 3, 4]),
   };
 }
 
