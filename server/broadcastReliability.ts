@@ -144,3 +144,48 @@ export function evaluateBroadcastReadiness(checks: BroadcastReadiness): {
     .filter((key) => checks[key] !== true);
   return { ready: blockers.length === 0, blockers };
 }
+
+
+export interface StationRenderHealth {
+  totalFailures: number;
+  consecutiveFailures: number;
+  lastFailureAt: number | null;
+  lastLoggedAt: number | null;
+  lastError: string | null;
+}
+
+export function recordStationRenderOutcome(
+  current: StationRenderHealth | null,
+  outcome: { type: 'success' } | { type: 'failure'; at: number; reason: string },
+  logIntervalMs = 30_000,
+): { health: StationRenderHealth; shouldLog: boolean } {
+  const previous = current ?? {
+    totalFailures: 0,
+    consecutiveFailures: 0,
+    lastFailureAt: null,
+    lastLoggedAt: null,
+    lastError: null,
+  };
+  if (outcome.type === 'success') {
+    return {
+      health: previous.consecutiveFailures === 0
+        ? previous
+        : { ...previous, consecutiveFailures: 0, lastError: null },
+      shouldLog: false,
+    };
+  }
+  if (!validTime(outcome.at) || !Number.isFinite(logIntervalMs) || logIntervalMs < 0) {
+    throw new Error('Invalid station render health timestamp or log interval.');
+  }
+  const shouldLog = previous.lastLoggedAt === null || outcome.at - previous.lastLoggedAt >= logIntervalMs;
+  return {
+    health: {
+      totalFailures: previous.totalFailures + 1,
+      consecutiveFailures: previous.consecutiveFailures + 1,
+      lastFailureAt: outcome.at,
+      lastLoggedAt: shouldLog ? outcome.at : previous.lastLoggedAt,
+      lastError: outcome.reason.slice(0, 200),
+    },
+    shouldLog,
+  };
+}
