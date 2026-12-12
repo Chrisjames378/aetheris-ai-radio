@@ -134,11 +134,14 @@ export async function ingestBroadcastMaster(
   }
 
   const now = dependencies.now?.() ?? new Date();
-  const assetId = dependencies.createId?.() ?? `broadcast_${createHash('sha256').update(`${actorId}:${stationId}:${trackId}:${now.toISOString()}`).digest('hex').slice(0, 24)}`;
   const sha256 = createHash('sha256').update(input.bytes).digest('hex');
   const idempotencyKey = createHash('sha256')
     .update(`${actorId}\0${stationId}\0${trackId}\0${sha256}`)
     .digest('hex');
+  // Stable default IDs make storage retries converge on the same object. A
+  // deployment may inject its own ID factory, but it must preserve this
+  // idempotency property if it is used with a retrying queue.
+  const assetId = dependencies.createId?.() ?? `broadcast_${idempotencyKey.slice(0, 24)}`;
   const asset: BroadcastMasterAsset = {
     assetId,
     ownerId: actorId,
