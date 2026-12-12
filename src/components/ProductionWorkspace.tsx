@@ -3,6 +3,7 @@ import { advanceProducerStage, completeProducerProject, recordProducerDecision }
 import { analyzeAudioBlob, type AudioAnalysis } from '../lib/audioAnalysis';
 import { EQUALIZER_BANDS, EQUALIZER_PRESETS, processAudioBlob } from '../lib/audioProcessing';
 import { renderCrossfadeBlob } from '../lib/audioCrossfade';
+import { planAutomaticDjQueue } from '../lib/automaticDjQueue';
 import { PRODUCER_QUALITY_GATES, evaluateProducerGate, type ProducerGateEvidence } from '../lib/producerQualityGates';
 import { createProductionLink, loadProductionLink, saveProductionLink, type ProductionLink } from '../lib/productionWorkflowBridge';
 import { listMusicProjects, listMusicTracks, updateMusicTrack, type MusicProject, type MusicTrack } from '../lib/musicLibrary';
@@ -34,6 +35,8 @@ export function ProductionWorkspace() {
   const [crossfadeOverlap,setCrossfadeOverlap] = useState(5);
   const [matchDjLevels,setMatchDjLevels] = useState(true);
   const [crossfadeBusy,setCrossfadeBusy] = useState(false);
+  const [djEnergyByTrack,setDjEnergyByTrack] = useState<Record<string,number>>({});
+  const [djTargetEnergy,setDjTargetEnergy] = useState(0.55);
 
   const refresh = useCallback(async () => {
     const [nextProjects,nextTracks] = await Promise.all([listMusicProjects(),listMusicTracks()]);
@@ -51,6 +54,10 @@ export function ProductionWorkspace() {
 
   const project = projects.find((item) => item.id === selectedId) ?? null;
   const projectTracks = useMemo(() => tracks.filter((track) => track.projectId === selectedId), [tracks,selectedId]);
+  const automaticQueue = useMemo(() => planAutomaticDjQueue(projectTracks.map((track) => ({
+    id: track.id, title: track.title, tempoBpm: track.tempoBpm, key: track.key,
+    energy: djEnergyByTrack[track.id] ?? null, durationSeconds: track.durationSeconds, genre: track.genre,
+  })), { targetEnergy: djTargetEnergy, maxTracks: 30, maxOverlapSeconds: 8 }), [projectTracks,djEnergyByTrack,djTargetEnergy]);
 
   const startWorkflow = () => {
     if (!project) return;
@@ -309,6 +316,27 @@ export function ProductionWorkspace() {
         </label>
         <p className="text-[11px] text-[#84909E] sm:col-span-3">Creates a new PCM16 WAV version. Gain is peak-limited to prevent clipping; fade settings are applied to the new copy only. Original audio is preserved.</p>
       </div>
+      {projectTracks.length>=2 && <div className="mt-3 rounded-lg border border-sky-400/20 bg-black/20 p-3">
+        <h3 className="text-sm font-semibold text-white">Automatic DJ queue planner</h3>
+        <p className="mt-1 text-[11px] text-[#84909E]">Builds a deterministic listening order using BPM (including half/double-time), Camelot key compatibility, manually rated energy and track duration. This prepares a queue; it does not yet start continuous radio playback.</p>
+        <label className="mt-3 block text-xs text-[#B7C1CC]">Programme energy target · {djTargetEnergy.toFixed(2)}
+          <input type="range" min="0" max="1" step="0.05" value={djTargetEnergy} onChange={(event)=>setDjTargetEnergy(Number(event.target.value))} className="mt-2 w-full accent-sky-400"/>
+        </label>
+        <details className="mt-3 rounded-md border border-white/10 p-2">
+          <summary className="cursor-pointer text-xs font-semibold text-[#C5D0DC]">Set energy ratings for tracks (0 = calm, 1 = intense)</summary>
+          <div className="mt-3 space-y-3">{projectTracks.map((track)=><label key={track.id} className="block text-[11px] text-[#B7C1CC]">{track.title} · {djEnergyByTrack[track.id]===undefined?'not rated':djEnergyByTrack[track.id].toFixed(2)}
+            <input type="range" min="0" max="1" step="0.05" value={djEnergyByTrack[track.id]??0.5} onChange={(event)=>setDjEnergyByTrack((previous)=>({...previous,[track.id]:Number(event.target.value)}))} className="mt-1 w-full accent-sky-400"/>
+          </label>)}</div>
+        </details>
+        <ol className="mt-3 space-y-2">{automaticQueue.map((entry)=><li key={entry.track.id} className="flex items-start gap-3 rounded-md border border-white/8 p-2">
+          <span className="rounded bg-sky-400/15 px-2 py-1 text-xs font-semibold text-sky-200">{entry.position}</span>
+          <div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold text-white">{entry.track.title}</p>
+            <p className="text-[10px] text-[#84909E]">{entry.track.tempoBpm??'Tempo unknown'} BPM · {entry.track.key||'Key unknown'} · {djEnergyByTrack[entry.track.id]===undefined?'Energy unrated':`Energy ${djEnergyByTrack[entry.track.id].toFixed(2)}`}</p>
+            {entry.transitionFromPrevious && <p className="mt-1 text-[10px] text-[#9FB4C8]">Transition score {(entry.transitionFromPrevious.score*100).toFixed(0)}% · {entry.transitionFromPrevious.overlapSeconds.toFixed(1)}s suggested overlap · {entry.transitionFromPrevious.keyCompatibility} key match</p>}
+          </div>
+        </li>)}</ol>
+        <p className="mt-2 text-[10px] text-[#84909E]">Queue is a planning recommendation only. Actual stream scheduling, rights checks and live mixing remain separate release gates.</p>
+      </div>}
       {projectTracks.length>=2 && <div className="mt-3 rounded-lg border border-amber-400/20 bg-black/20 p-3">
         <h3 className="text-sm font-semibold text-white">DJ transition renderer</h3>
         <p className="mt-1 text-[11px] text-[#84909E]">Render an audible equal-power crossfade between two saved tracks. This creates a separate WAV master; neither source is changed.</p>
