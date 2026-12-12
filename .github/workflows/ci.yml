@@ -58,6 +58,9 @@ jobs:
       - name: Durable broadcast playback worker tests
         run: bun run testBroadcastPlaybackWorker
 
+      - name: Broadcast playback supervisor lifecycle tests
+        run: bun run testBroadcastPlaybackSupervisor
+
       - name: Authenticated broadcast upload route tests
         run: bun run testBroadcastUploadRouter
 
