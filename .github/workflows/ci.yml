@@ -69,6 +69,9 @@ jobs:
       - name: Durable broadcast playback worker tests
         run: bun run testBroadcastPlaybackWorker
 
+      - name: Broadcast runtime and library-to-listener integration tests
+        run: bun run testBroadcastRuntime
+
       - name: Broadcast playback supervisor lifecycle tests
         run: bun run testBroadcastPlaybackSupervisor
 
