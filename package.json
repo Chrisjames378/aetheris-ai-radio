@@ -25,7 +25,8 @@
     "testBroadcastLibraryIngest": "tsx --test server/broadcastLibraryIngest.test.ts",
     "testFirebaseIdToken": "tsx --test server/firebaseIdToken.test.ts",
     "testFirebaseAuthMiddleware": "tsx --test server/firebaseAuthMiddleware.test.ts",
-    "testBroadcastDurableAdapters": "tsx --test server/broadcastDurableAdapters.test.ts"
+    "testBroadcastDurableAdapters": "tsx --test server/broadcastDurableAdapters.test.ts",
+    "testBroadcastUploadRouter": "tsx --test server/broadcastUploadRouter.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
