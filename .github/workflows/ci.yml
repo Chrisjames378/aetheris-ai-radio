@@ -2,9 +2,9 @@ name: Aetheris AI Radio CI
 
 on:
   pull_request:
-    branches: [main, fix/live-radio-stream-routing]
+    branches: [main, fix/live-radio-stream-routing, agent/manus/music-library-backup, feat/creator-producer-library-integration]
   push:
-    branches: [main, fix/live-radio-stream-routing, feat/ai-collective-multi-model-upgrade, integration/ai-radio-mainline]
+    branches: [main, fix/live-radio-stream-routing, feat/ai-collective-multi-model-upgrade, integration/ai-radio-mainline, feat/creator-producer-library-integration]
 
 permissions:
   contents: read
@@ -42,6 +42,29 @@ jobs:
 
       - name: AI model router tests
         run: bun run testAI
+
+      - name: Producer workflow tests
+        run: bun run testProducerWorkflow
+
+      - name: Production bridge tests
+        run: bun run testProductionBridge
+
+      - name: Audio analysis tests
+        run: bun run testAudioAnalysis
+
+      - name: Audio processing and equalizer tests
+        run: bun run testAudioProcessing
+
+      - name: DJ crossfade renderer tests
+        run: bun run testAudioCrossfade
+
+      - name: Automatic DJ queue planner tests
+        if: hashFiles('tests/automaticDjQueue.test.ts') != ''
+        run: bun run testDjQueue
+
+      - name: Local DJ playback engine tests
+        if: hashFiles('tests/localDjPlayback.test.ts') != ''
+        run: bun run testLocalDjPlayback
 
       - name: Production frontend build
         run: bun run build
