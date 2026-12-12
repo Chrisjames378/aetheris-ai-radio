@@ -33,7 +33,7 @@ fly auth login
 fly launch --no-deploy --copy-config
 ```
 
-The committed `fly.toml` names the app `aetheris-ai-radio-stream` in the Sydney region. If that app name is unavailable, choose a globally unique Fly app name and update `fly.toml` before launch.
+The committed `fly.toml` names the app `aetheris-ai-radio-stream` in the Sydney region. If that app name is unavailable, choose a globally unique Fly app name and update `fly.toml` before launch. It is configured for one always-on shared-CPU 2x Machine with 2 GB RAM so continuous radio streams are not stopped when idle. Fly is pay-as-you-go, so review the current pricing and approve the expected ongoing charge before creating or deploying the Machine.
 
 Set the server-side Gemini key and allowlist the Vercel frontend origin. The two-model critic council is disabled by default to avoid doubling evaluation requests; enable it only when you want the additional model usage. The verified production Vercel domain is `https://aetheris-ai-radio.vercel.app`; add any additional Vercel preview origins as comma-separated values:
 
