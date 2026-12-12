@@ -32,6 +32,7 @@ import {
   sanitizeStemSpatial,
 } from '../src/audio/spatialConfig.ts';
 import { SwarmSuperintendent } from './swarmSuperintendent.ts';
+import { getPatchQualityGateFailure } from './patchQualityGate.ts';
 import {
   AiTask,
   coolDownModel,
@@ -1428,6 +1429,7 @@ Generate a complete collaborative multi-cluster track production where all 6 spe
     finalPatch,
     spec
   );
+  let evaluationMatchesFinalPatch = decisionEvaluation !== undefined;
 
   let consensusEval = swarm.evaluateClusterConsensus({
     stationId: station.id,
@@ -1469,6 +1471,9 @@ Generate a complete collaborative multi-cluster track production where all 6 spe
       .join('; ');
 
     try {
+      // A refinement changes the draft, so the initial critic result no longer
+      // certifies the final patch unless a fresh post-refinement evaluation succeeds.
+      evaluationMatchesFinalPatch = false;
       const refinePrompt = `You are the Swarm Consensus & Mastering Refinement Sub-Agent on ${station.name} (${station.genreLabel}, BPM range ${spec.bpmRange[0]}..${spec.bpmRange[1]}).
 Draft patch "${finalPatch.title}" reached ${Math.round(consensusEval.consensusScore * 100)}% weighted cluster consensus${
         decisionEvaluation
@@ -1651,6 +1656,7 @@ Resolve cluster dissent by refining mix balance, filter headroom, wavetable harm
       const reEval = await evaluatePatchWithDecisionsApi(ai, station, finalPatch, spec);
       if (reEval) {
         decisionEvaluation = reEval;
+        evaluationMatchesFinalPatch = true;
       }
       refinementPasses = 1;
       consensusEval = swarm.evaluateClusterConsensus({
@@ -1673,6 +1679,18 @@ Resolve cluster dissent by refining mix balance, filter headroom, wavetable harm
         parseGeminiError(refineErr).message
       );
     }
+  }
+
+  const qualityGateFailure = getPatchQualityGateFailure({
+    consensusScore: consensusEval.consensusScore,
+    consensusThreshold,
+    decisionEvaluation,
+    evaluationMatchesFinalPatch,
+  });
+  if (qualityGateFailure) {
+    throw new Error(
+      `Patch quality gate rejected the cycle for ${station.id}: ${qualityGateFailure} The existing station patch was retained.`
+    );
   }
 
   swarm.recordInteractionId(station.id, activeInteractionId);
