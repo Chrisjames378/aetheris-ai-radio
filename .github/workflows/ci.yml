@@ -55,6 +55,9 @@ jobs:
       - name: Audio processing and equalizer tests
         run: bun run testAudioProcessing
 
+      - name: Audio mastering tests
+        run: bun run testAudioMastering
+
       - name: DJ crossfade renderer tests
         run: bun run testAudioCrossfade
 
