@@ -16,7 +16,10 @@ export class BroadcastPlaybackService {
 
   public async start(): Promise<void> {
     if (this.started) return;
-    if (this.startPromise) return this.startPromise;
+    if (this.startPromise) {
+      await this.startPromise;
+      return;
+    }
     this.stopRequested = false;
     const pending = this.initializeAndStart();
     this.startPromise = pending;
