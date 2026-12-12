@@ -31,6 +31,11 @@ export function evaluateImprovementCandidate(candidate: ModelImprovementCandidat
   if (!candidate.id.trim() || !candidate.modelRoute.trim() || !candidate.hypothesis.trim()) {
     return { eligibleForHumanReview: false, reason: 'Candidate identity, route and hypothesis are required.', delta: 0, requiresApproval: true, mayAutoDeploy: false };
   }
+  if (!['quality', 'reliability', 'latency', 'cost', 'safety'].includes(candidate.dimension) ||
+      !Number.isFinite(candidate.createdAt) || candidate.createdAt < 0 ||
+      typeof candidate.safetyChecksPassed !== 'boolean' || typeof candidate.regressionChecksPassed !== 'boolean') {
+    return { eligibleForHumanReview: false, reason: 'Dimension, timestamp and evaluation flags must be valid.', delta: 0, requiresApproval: true, mayAutoDeploy: false };
+  }
   if (values.some((value) => !Number.isFinite(value) || value < 0 || value > 1) ||
       !Number.isInteger(candidate.sampleCount) || !Number.isInteger(candidate.minimumSampleCount) ||
       candidate.sampleCount < 0 || candidate.minimumSampleCount < 1) {
