@@ -193,7 +193,7 @@ export function getAiModelTelemetry() {
       note: 'The 512 H-### entries are logical specialist roles in the application registry. They are orchestrated through the runtime model routes below; they are not 512 separately provisioned Gemini model instances.',
     },
     modelCouncil: {
-      enabled: process.env.AETHERIS_AI_COUNCIL_ENABLED !== 'false',
+      enabled: process.env.AETHERIS_AI_COUNCIL_ENABLED === 'true',
       secondOpinionModel: process.env.AETHERIS_AI_COUNCIL_MODEL?.trim() || 'gemini-4-argon',
       policy: 'Parallel independent patch critique; a single healthy result is accepted when the second model is unavailable.',
     },
