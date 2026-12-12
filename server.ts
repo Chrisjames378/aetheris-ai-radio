@@ -265,9 +265,29 @@ class BroadcastEngine {
     const persisted = loadPersistedCollective();
     if (persisted) {
       this.models = persisted.models;
-      this.stations = persisted.stations;
-      this.stationMemory = persisted.stationMemory;
-      this.regionalMood = persisted.regionalMood ?? createInitialRegionalMood();
+      this.stations = {
+        ...createInitialStations(),
+        ...this.additionalStations.stations,
+        ...persisted.stations,
+      };
+      this.stationMemory = {
+        ...createInitialStationMemory(),
+        ...this.additionalStations.memories,
+        ...persisted.stationMemory,
+      };
+      const initialMood = createInitialRegionalMood();
+      this.regionalMood = Object.fromEntries(Object.entries(initialMood).map(([regionId, initial]) => {
+        const saved = persisted.regionalMood?.[regionId as WorldRegionId];
+        return [regionId, {
+          ...initial,
+          ...saved,
+          byStation: {
+            ...initial.byStation,
+            ...saved?.byStation,
+            ...Object.fromEntries(this.getStationIds().map((id) => [id, saved?.byStation?.[id] ?? { up: 0, down: 0 }])),
+          },
+        }];
+      })) as Record<WorldRegionId, RegionalMoodBucket>;
       this.evolutionLog = persisted.evolutionLog;
       this.totalCyclesCompleted = persisted.totalCyclesCompleted;
       this.activeTaskForceIds = persisted.activeTaskForceIds;
