@@ -10,6 +10,7 @@ import {
 } from '../src/types/radio.ts';
 import { DEFAULT_SPATIAL_BY_GENRE } from '../src/audio/spatialConfig.ts';
 
+// The H-001..H-512 records are logical specialist roles. Live model inference is multiplexed through server/modelRouter.ts; they are not 512 independent hosted LLM instances.
 const CLUSTERS: ModelCluster[] = [
   'Synthesis',
   'Harmonic',
@@ -112,7 +113,7 @@ const CLUSTER_SPECIALTIES: Record<ModelCluster, string[]> = {
     'Spectral tilt optimization for continuous 48kHz live internet stream clarity',
   ],
   Superintendent: [
-    'Gemini 4 Hydrogen XHIGH reasoning, cross-cluster quorum consensus, and evolution critique',
+    'Capability-routed frontier-model reasoning, cross-cluster quorum consensus, and evidence-led evolution critique',
     '5-axis calibrated Gemini Decision 1 scoring and semantic embedding memory retrieval',
     'Long-horizon self-improvement synergy auditing across 512 hybrid specialists',
     'Global broadcast scheduling and multi-pass mastering refinement orchestration',
