@@ -77,6 +77,10 @@ const STATION_ORDER: StationGenre[] = [
   'wave',
   'future_garage',
   'progressive_trance',
+  'drum_and_bass',
+  'dubstep',
+  'chillstep',
+  'chill',
 ];
 
 const NOTE_NAMES = [
