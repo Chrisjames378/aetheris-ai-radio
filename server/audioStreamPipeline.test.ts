@@ -828,13 +828,6 @@ for (const format of ['mp3', 'ogg'] as const) {
     let freshClient: ClientRequest | undefined;
     let freshResponse: IncomingMessage | undefined;
 
-    const connect = () => new Promise<IncomingMessage>((resolve, reject) => {
-      const request = httpGet({ host: '127.0.0.1', port: (server.address() as import('node:net').AddressInfo).port, path: '/stream' }, resolve);
-      request.once('error', reject);
-      request.setTimeout(5_000, () => reject(new Error(`${format} listener connection timed out`)));
-      return request;
-    });
-
     try {
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
       const firstReady = new Promise<IncomingMessage>((resolve, reject) => {
