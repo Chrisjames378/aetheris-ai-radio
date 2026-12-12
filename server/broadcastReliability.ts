@@ -221,3 +221,20 @@ export function decideEncoderRecovery(
   if (listenerCount === 0) return 'no-listeners';
   return attempts >= maxAttempts ? 'exhausted' : 'retry';
 }
+
+
+/** Allow one synth-state rebuild after a short consecutive-failure streak. */
+export function shouldRecoverStationRender(
+  consecutiveFailures: number,
+  attemptsThisStreak: number,
+  threshold = 3,
+  maxAttemptsPerStreak = 1,
+): boolean {
+  if (!Number.isInteger(consecutiveFailures) || consecutiveFailures < 0
+    || !Number.isInteger(attemptsThisStreak) || attemptsThisStreak < 0
+    || !Number.isInteger(threshold) || threshold < 1
+    || !Number.isInteger(maxAttemptsPerStreak) || maxAttemptsPerStreak < 0) {
+    throw new Error('Invalid station render recovery policy values.');
+  }
+  return consecutiveFailures >= threshold && attemptsThisStreak < maxAttemptsPerStreak;
+}
