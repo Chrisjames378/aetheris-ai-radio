@@ -1262,6 +1262,16 @@ class StationStreamChannel {
     res.on('close', () => {
       client.closed = true;
       this.mp3Clients.delete(client);
+      // A shared encoder has no recovery work to do without listeners. Cancel
+      // pending retries now so a later listener starts with a clean retry budget.
+      if (this.mp3Clients.size === 0) {
+        if (this.mp3RestartTimer) {
+          clearTimeout(this.mp3RestartTimer);
+          this.mp3RestartTimer = null;
+        }
+        this.mp3RestartAttempts = 0;
+        this.mp3RestartExhausted = false;
+      }
       this.scheduleMp3IdleCheck();
     });
   }
