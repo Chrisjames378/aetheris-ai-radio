@@ -5,9 +5,12 @@ import {
   getModelCandidates,
   recordModelAttempt,
   coolDownModel,
+  DEFAULT_AI_INTERACTION_TIMEOUT_MS,
+  getAiInteractionTimeoutMs,
   isModelTemporarilyUnavailable,
   resolveThinkingLevel,
 } from './modelRouter.ts';
+import { parseGeminiError } from './geminiOrchestrator.ts';
 
 const envKeys = [
   'AETHERIS_MODEL_COMPOSITION',
@@ -15,6 +18,7 @@ const envKeys = [
   'AETHERIS_MODEL_EVALUATION',
   'AETHERIS_MODEL_BROADCAST',
   'AETHERIS_MODEL_STATION_DISCOVERY',
+  'AETHERIS_AI_INTERACTION_TIMEOUT_MS',
 ];
 
 function withCleanModelOverrides(run: () => void) {
@@ -70,6 +74,27 @@ test('recognises unavailable or retired model identifiers for safe fallback', ()
   assert.equal(isModelTemporarilyUnavailable(new Error('404 NOT_FOUND: model not found')), true);
   assert.equal(isModelTemporarilyUnavailable(new Error('unknown model gemini-x')), true);
   assert.equal(isModelTemporarilyUnavailable(new Error('403 PERMISSION_DENIED')), false);
+});
+
+test('bounds configured provider request timeouts and defaults invalid values', () => {
+  withCleanModelOverrides(() => {
+    assert.equal(getAiInteractionTimeoutMs(), DEFAULT_AI_INTERACTION_TIMEOUT_MS);
+    process.env.AETHERIS_AI_INTERACTION_TIMEOUT_MS = '2500';
+    assert.equal(getAiInteractionTimeoutMs(), 5000);
+    process.env.AETHERIS_AI_INTERACTION_TIMEOUT_MS = '240000';
+    assert.equal(getAiInteractionTimeoutMs(), 120000);
+    process.env.AETHERIS_AI_INTERACTION_TIMEOUT_MS = 'not-a-number';
+    assert.equal(getAiInteractionTimeoutMs(), DEFAULT_AI_INTERACTION_TIMEOUT_MS);
+  });
+});
+
+test('classifies provider request timeouts as transient fallback errors', () => {
+  const timeout = Object.assign(new Error('The request was aborted'), {
+    name: 'APIConnectionTimeoutError',
+  });
+  const parsed = parseGeminiError(timeout);
+  assert.equal(parsed.isTransientUnavailable, true);
+  assert.equal(parsed.isQuotaExhausted, false);
 });
 
 test('keeps the task primary first and ranks healthy fallbacks by success rate then latency', () => {
