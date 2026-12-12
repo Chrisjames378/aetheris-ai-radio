@@ -49,6 +49,9 @@ jobs:
       - name: Broadcast queue replenishment tests
         run: bun run testBroadcastQueueReplenishment
 
+      - name: Broadcast library ingest tests
+        run: bun run testBroadcastLibraryIngest
+
       - name: Producer workflow tests
         run: bun run testProducerWorkflow
 
