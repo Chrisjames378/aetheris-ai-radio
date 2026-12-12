@@ -780,6 +780,11 @@ class StationStreamChannel {
   private mp3FrameRing: Buffer[] = [];
   private mp3FrameRingBytes = 0;
   private mp3IdleTimer: NodeJS.Timeout | null = null;
+  private mp3RestartTimer: NodeJS.Timeout | null = null;
+  private mp3RestartAttempts = 0;
+  private mp3EncoderRestartCount = 0;
+  private mp3EncoderFailureCount = 0;
+  private mp3RestartExhausted = false;
 
   private oggClients = new Set<{
     res: Response;
@@ -989,6 +994,8 @@ class StationStreamChannel {
     }
 
     proc.stdout.on('data', (chunk: Buffer) => {
+      this.mp3RestartAttempts = 0;
+      this.mp3RestartExhausted = false;
       this.mp3FrameRing.push(chunk);
       this.mp3FrameRingBytes += chunk.length;
       while (this.mp3FrameRingBytes > 24576 && this.mp3FrameRing.length > 1) {
@@ -1016,10 +1023,30 @@ class StationStreamChannel {
       }
     });
 
-    proc.on('exit', () => {
-      if (this.mp3Encoder === proc) {
-        this.mp3Encoder = null;
+    proc.on('error', (error: Error) => {
+      this.mp3EncoderFailureCount += 1;
+      console.warn(`[Stream MP3 ${this.stationId}] encoder process error: ${error.message.slice(0, 160)}`);
+    });
+
+    proc.on('exit', (code, signal) => {
+      if (this.mp3Encoder !== proc) return;
+      this.mp3Encoder = null;
+      if (this.mp3Clients.size === 0) return;
+      this.mp3EncoderFailureCount += 1;
+      if (this.mp3RestartAttempts >= 5) {
+        this.mp3RestartExhausted = true;
+        console.error(`[Stream MP3 ${this.stationId}] encoder restart limit reached (code=${code}, signal=${signal ?? 'none'}).`);
+        return;
       }
+      this.mp3RestartAttempts += 1;
+      this.mp3EncoderRestartCount += 1;
+      const delayMs = Math.min(30_000, 1_000 * 2 ** (this.mp3RestartAttempts - 1));
+      if (this.mp3RestartTimer) clearTimeout(this.mp3RestartTimer);
+      this.mp3RestartTimer = setTimeout(() => {
+        this.mp3RestartTimer = null;
+        if (this.mp3Clients.size > 0 && !this.mp3Encoder) this.ensureMp3Encoder();
+      }, delayMs);
+      console.warn(`[Stream MP3 ${this.stationId}] encoder exited; retry ${this.mp3RestartAttempts}/5 scheduled in ${delayMs}ms.`);
     });
   }
 
@@ -1175,6 +1202,10 @@ class StationStreamChannel {
   }
 
   public stop() {
+    if (this.mp3RestartTimer) {
+      clearTimeout(this.mp3RestartTimer);
+      this.mp3RestartTimer = null;
+    }
     if (this.mp3IdleTimer) {
       clearTimeout(this.mp3IdleTimer);
       this.mp3IdleTimer = null;
@@ -1228,6 +1259,10 @@ class StationStreamChannel {
       droppedMp3Chunks: this.droppedMp3Chunks,
       droppedOggChunks: this.droppedOggChunks,
       skippedEncoderInputBlocks: this.skippedEncoderInputBlocks,
+      mp3EncoderRestartCount: this.mp3EncoderRestartCount,
+      mp3EncoderFailureCount: this.mp3EncoderFailureCount,
+      mp3RestartAttempts: this.mp3RestartAttempts,
+      mp3RestartExhausted: this.mp3RestartExhausted,
     };
   }
 
