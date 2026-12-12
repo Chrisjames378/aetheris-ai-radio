@@ -36,6 +36,7 @@ export function ProducerDjWorkspace() {
         return;
       }
       if (loaded.draft) {
+        setBrief(loaded.draft.brief);
         setProject(loaded.draft.project);
         setEvidence(loaded.draft.evidence);
         setStorageStatus('Restored your producer draft from this browser.');
@@ -44,7 +45,8 @@ export function ProducerDjWorkspace() {
       }
       setStorageReady(true);
     } catch {
-      setStorageStatus('Browser storage is unavailable; this workspace will not survive a reload.');
+      setStorageStatus('Browser storage is unavailable; you can continue, but this workspace will not survive a reload.');
+      setStorageReady(true);
     }
   }, []);
 
@@ -68,12 +70,12 @@ export function ProducerDjWorkspace() {
   useEffect(() => {
     if (!storageReady) return;
     try {
-      const saved = saveProducerWorkspace(window.localStorage, { project, evidence });
+      const saved = saveProducerWorkspace(window.localStorage, { brief, project, evidence });
       setStorageStatus(saved.ok ? 'Draft saved on this device.' : saved.error);
     } catch {
       setStorageStatus('Browser storage is unavailable; this workspace may not survive a reload.');
     }
-  }, [project, evidence, storageReady]);
+  }, [brief, project, evidence, storageReady]);
 
   const transition = useMemo(() => {
     try {
