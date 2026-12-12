@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { advanceProducerStage, createProducerProject, type ProducerProject } from '../lib/producerWorkflow';
 import { PRODUCER_QUALITY_GATES, evaluateProducerGate, type ProducerGateEvidence } from '../lib/producerQualityGates';
 import { planQueueTransition } from '../lib/djQueuePlanner';
@@ -32,6 +32,23 @@ export function ProducerDjWorkspace() {
       );
     } catch { return null; }
   }, [fromDuration, toDuration, fromBpm, toBpm, overlap]);
+
+  useEffect(() => {
+    const refresh = () => setMobile((current) => ({
+      ...current,
+      networkOnline: navigator.onLine,
+      documentVisible: document.visibilityState === 'visible',
+      secureContext: window.isSecureContext,
+    }));
+    window.addEventListener('online', refresh);
+    window.addEventListener('offline', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('online', refresh);
+      window.removeEventListener('offline', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
 
   const readiness = assessMobileAudioReadiness(mobile);
   const updateBrief = (key: keyof typeof brief, value: string) => setBrief((prev) => ({ ...prev, [key]: value }));
