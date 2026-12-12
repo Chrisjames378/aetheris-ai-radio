@@ -188,7 +188,8 @@ test('real FFmpeg decode carries a durable approved master through worker to liv
 }, async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'aetheris-real-decoder-runtime-'));
   const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
-  const config = { ...options(directory), pipeline: pipeline as unknown as ReturnType<typeof options>['pipeline'], decode: undefined };
+  const { decode: _fixtureDecoder, ...runtimeOptions } = options(directory);
+  const config = { ...runtimeOptions, pipeline: pipeline as unknown as ReturnType<typeof options>['pipeline'] };
   const runtime = createBroadcastRuntime(config);
   const encoded = spawnSync('ffmpeg', [
     '-hide_banner', '-loglevel', 'error',
