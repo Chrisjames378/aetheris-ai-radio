@@ -994,8 +994,6 @@ class StationStreamChannel {
     }
 
     proc.stdout.on('data', (chunk: Buffer) => {
-      this.mp3RestartAttempts = 0;
-      this.mp3RestartExhausted = false;
       this.mp3FrameRing.push(chunk);
       this.mp3FrameRingBytes += chunk.length;
       while (this.mp3FrameRingBytes > 24576 && this.mp3FrameRing.length > 1) {
@@ -1024,7 +1022,6 @@ class StationStreamChannel {
     });
 
     proc.on('error', (error: Error) => {
-      this.mp3EncoderFailureCount += 1;
       console.warn(`[Stream MP3 ${this.stationId}] encoder process error: ${error.message.slice(0, 160)}`);
     });
 
@@ -1175,6 +1172,10 @@ class StationStreamChannel {
     res.setHeader('Content-Type', 'audio/mpeg');
     res.setHeader('icy-br', '192');
 
+    if (this.mp3Clients.size === 0 && this.mp3RestartExhausted) {
+      this.mp3RestartAttempts = 0;
+      this.mp3RestartExhausted = false;
+    }
     this.ensureMp3Encoder();
     const client: HttpEncodedClient = { res, closed: false };
 
