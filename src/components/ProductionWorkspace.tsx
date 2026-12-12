@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { advanceProducerStage, type ProducerProject } from '../lib/producerWorkflow';
+import { advanceProducerStage } from '../lib/producerWorkflow';
 import { PRODUCER_QUALITY_GATES, evaluateProducerGate, type ProducerGateEvidence } from '../lib/producerQualityGates';
 import { createProductionLink, loadProductionLink, saveProductionLink, type ProductionLink } from '../lib/productionWorkflowBridge';
 import { listMusicProjects, listMusicTracks, updateMusicTrack, type MusicProject, type MusicTrack } from '../lib/musicLibrary';
@@ -65,17 +65,15 @@ export function ProductionWorkspace() {
   };
 
   const toggleEvidence = (gateId: string, evidenceId: string, checked: boolean) => {
-    setEvidence((previous) => {
-      const nextItems = (previous[gateId] ?? []).filter((item) => item.id !== evidenceId);
-      if (checked) nextItems.push({ id: evidenceId, note: 'Reviewed and verified by user in the production workspace.', verifiedByUser: true });
-      const updated = { ...previous, [gateId]: nextItems };
-      if (link) {
-        const updatedLink = { ...link, evidence: updated };
-        try { saveProductionLink(updatedLink); setLink(updatedLink); }
-        catch (error) { setNotice(error instanceof Error ? error.message : 'Could not save evidence.'); }
-      }
-      return updated;
-    });
+    const nextItems = (evidence[gateId] ?? []).filter((item) => item.id !== evidenceId);
+    if (checked) nextItems.push({ id: evidenceId, note: 'Reviewed and verified by user in the production workspace.', verifiedByUser: true });
+    const updated = { ...evidence, [gateId]: nextItems };
+    setEvidence(updated);
+    if (link) {
+      const updatedLink = { ...link, evidence: updated };
+      try { saveProductionLink(updatedLink); setLink(updatedLink); }
+      catch (error) { setNotice(error instanceof Error ? error.message : 'Could not save evidence.'); }
+    }
   };
 
   const markTrack = async (trackId: string, status: MusicTrack['status']) => {
