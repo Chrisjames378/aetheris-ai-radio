@@ -621,6 +621,11 @@ export interface StationStreamTelemetry {
   peakDb: number;
   activeHttpListeners: number;
   totalSecondsRendered: number;
+  renderLoopLateTicks: number;
+  skippedAudioWrites: number;
+  encoderFailures: number;
+  reconnects: number;
+  droppedAudioBlocks: number;
   crossfading: boolean;
   voiceActive: boolean;
   mp3EncoderActive: boolean;
