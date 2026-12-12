@@ -53,8 +53,8 @@ export class BroadcastPlaybackSupervisor {
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const drained = Promise.allSettled([...this.pending]).then(() => true);
     const expired = new Promise<false>((resolve) => {
+      // Keep the event loop alive while a caller awaits the bounded shutdown result.
       timeout = setTimeout(() => resolve(false), timeoutMs);
-      timeout?.unref?.();
     });
     const result = await Promise.race([drained, expired]);
     if (timeout) clearTimeout(timeout);
