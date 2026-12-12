@@ -13,13 +13,14 @@ fly launch --no-deploy --copy-config
 
 The committed `fly.toml` names the app `aetheris-ai-radio-stream` in the Sydney region. If that app name is unavailable, choose a globally unique Fly app name and update `fly.toml` before launch.
 
-Set the server-side Gemini key only if AI host/orchestration features should be enabled:
+Set the server-side Gemini key and allowlist the Vercel frontend origin. The screenshot shows the production frontend origin as `https://aetheris-ai-radio.vercel.app`; add any additional Vercel preview origins as comma-separated values:
 
 ```sh
 fly secrets set GEMINI_API_KEY="YOUR_GEMINI_API_KEY"
+fly secrets set FRONTEND_ORIGINS="https://aetheris-ai-radio.vercel.app"
 ```
 
-Do not put this key in Vercel's `VITE_*` variables or commit it to Git.
+Do not put the Gemini key in Vercel's `VITE_*` variables or commit it to Git. `FRONTEND_ORIGINS` is a public-origin allowlist, not an API credential.
 
 Deploy:
 
@@ -37,6 +38,7 @@ Replace the hostname with the deployed Fly app hostname:
 
 ```sh
 curl -fsS https://aetheris-ai-radio-stream.fly.dev/api/health
+curl -fsS https://aetheris-ai-radio-stream.fly.dev/api/ai/models/status
 curl -fsS https://aetheris-ai-radio-stream.fly.dev/api/streams/status
 curl -I https://aetheris-ai-radio-stream.fly.dev/api/stream/witchhouse.mp3
 curl -I https://aetheris-ai-radio-stream.fly.dev/api/stream/witchhouse.ogg
@@ -45,20 +47,25 @@ curl -I https://aetheris-ai-radio-stream.fly.dev/api/stream/witchhouse.wav
 
 Expected audio content types are `audio/mpeg`, `audio/ogg`, and `audio/wav`. The stream endpoints are long-lived responses; an HTTP 200 header check confirms routing, not audible playback. Test each stream in a browser or media player and inspect Fly logs for FFmpeg errors.
 
-## 3. Connect the Vercel frontend
+## 3. Connect the complete Vercel frontend
 
-In the Vercel project settings, add this environment variable for Production (and Preview if desired):
+In Vercel Project → Settings → Environment Variables, set both variables for Production (and Preview if you use preview deployments):
 
 ```
+VITE_RADIO_API_BASE_URL=https://aetheris-ai-radio-stream.fly.dev
 VITE_RADIO_STREAM_BASE_URL=https://aetheris-ai-radio-stream.fly.dev
 ```
 
-Redeploy the Vercel frontend after setting it. The frontend constructs station stream and M3U URLs from this base URL.
+Both values should be the Fly HTTPS origin with no trailing slash. The API base is used for REST state, AI model status, station controls, the model directory and the WebSocket connection. The stream base is used for direct MP3/Ogg/WAV and M3U URLs.
+
+Redeploy the Vercel frontend after setting them. The Fly service must have `FRONTEND_ORIGINS` configured to match each browser origin exactly.
 
 ## Operational notes
 
 - Keep at least one Fly Machine running: this is a continuously generating radio service, not an on-demand serverless function.
-- The health check uses `/api/health`.
+- The health check uses `/api/health`; model routing telemetry is available at `/api/ai/models/status`.
+- The Fly backend serves all stateful REST and WebSocket requests as well as the audio endpoints. The Vercel API placeholder is not used after `VITE_RADIO_API_BASE_URL` is configured.
+- Keep the frontend Vercel origin in Fly's `FRONTEND_ORIGINS` allowlist; add preview origins when required.
 - Monitor CPU and memory during all four stations' simultaneous encoding. Increase VM memory/CPU if sustained load or out-of-memory restarts occur.
 - The Gemini API key is optional for basic synthesized audio; it is required for Gemini-powered host/orchestration calls.
 - Never share secrets in issue comments, logs, or source control.
