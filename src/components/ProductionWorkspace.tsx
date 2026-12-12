@@ -185,7 +185,7 @@ export function ProductionWorkspace() {
     setMasteringId(track.id);
     setNotice('Measuring and RMS-normalising a new master revision locally. The original will remain unchanged…');
     try {
-      const mastered = await masterAudioBlobToRmsTarget(track.audioBlob,{targetRmsDbfs:-18,peakCeilingDbfs:-1,maxGainDb:12});
+      const mastered = await masterAudioBlobToRmsTarget(track.audioBlob,{targetRmsDbfs:-18,peakCeilingDbfs:-1,maxGainDb:12,compressor:{thresholdDb:-24,ratio:2.5,attackMs:10,releaseMs:120,kneeDb:6,makeupGainDb:0}});
       const durationSeconds = mastered.result.analysisAfter.frameCount / mastered.result.analysisAfter.sampleRate;
       const saved = await import('../lib/musicLibrary').then(({ saveMusicTrack }) => saveMusicTrack({
         projectId: track.projectId,
@@ -200,7 +200,7 @@ export function ProductionWorkspace() {
         mood: track.mood,
         provider: 'Aetheris local mastering processor',
         providerModel: 'RMS target normalisation with sample-peak ceiling',
-        providerPrompt: `RMS target -18 dBFS; sample peak ceiling -1 dBFS; applied gain ${mastered.result.appliedGainDb.toFixed(2)} dB; before RMS ${mastered.result.analysisBefore.rmsDbfs.toFixed(2)} dBFS; after RMS ${mastered.result.analysisAfter.rmsDbfs.toFixed(2)} dBFS; after sample peak ${mastered.result.analysisAfter.samplePeakDbfs.toFixed(2)} dBFS; peakLimited ${mastered.result.peakLimited}; source ${track.id} v${track.version}`,
+        providerPrompt: `RMS target -18 dBFS; sample peak ceiling -1 dBFS; applied gain ${mastered.result.appliedGainDb.toFixed(2)} dB; before RMS ${mastered.result.analysisBefore.rmsDbfs.toFixed(2)} dBFS; after RMS ${mastered.result.analysisAfter.rmsDbfs.toFixed(2)} dBFS; after sample peak ${mastered.result.analysisAfter.samplePeakDbfs.toFixed(2)} dBFS; peakLimited ${mastered.result.peakLimited}; compressorMaxGR ${mastered.result.compressor?.maximumGainReductionDb.toFixed(2) ?? 'not applied'} dB; compressorAvgGR ${mastered.result.compressor?.averageGainReductionDb.toFixed(2) ?? 'not applied'} dB; source ${track.id} v${track.version}`,
         licenseName: track.licenseName,
         rightsHolder: track.rightsHolder,
         usagePermission: track.usagePermission,
@@ -216,7 +216,7 @@ export function ProductionWorkspace() {
         setLink(next);
       }
       await refresh();
-      setNotice(`Created RMS-mastered draft v${saved.version}. Applied ${mastered.result.appliedGainDb.toFixed(2)} dB; output peak ${mastered.result.analysisAfter.samplePeakDbfs.toFixed(2)} dBFS${mastered.result.peakLimited?' (peak ceiling limited the target gain)':''}. Original remains unchanged.`);
+      setNotice(`Created RMS-mastered draft v${saved.version}. Applied ${mastered.result.appliedGainDb.toFixed(2)} dB; compressor max reduction ${mastered.result.compressor?.maximumGainReductionDb.toFixed(2) ?? '0.00'} dB; output peak ${mastered.result.analysisAfter.samplePeakDbfs.toFixed(2)} dBFS${mastered.result.peakLimited?' (peak ceiling limited the target gain)':''}. Original remains unchanged.`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not create RMS-mastered revision.');
     } finally { setMasteringId(''); }
