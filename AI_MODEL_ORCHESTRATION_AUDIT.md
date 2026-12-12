@@ -13,7 +13,7 @@
 
 ### P1 — Some provider errors bypass fallback
 
-The fallback loop moves on for quota, selected transient-unavailable and model-not-found errors. Other errors are thrown immediately. Permission/access failures and many connection or generic server failures can therefore stop a task even when a later configured candidate might work. A special retry for rejected thinking-level configuration has a separate catch path; selected failures there break out rather than consistently retrying or continuing through the full candidate list (`server/geminiOrchestrator.ts`, `createInteractionJsonWithFallback`). The error parser and route behavior have unit coverage only for model-unavailable recognition, not for the orchestration paths.
+The fallback loop moves on for quota, selected transient-unavailable and model-not-found errors. Other errors are thrown immediately. Permission/access failures and many connection or generic server failures can therefore stop a task even when a later configured candidate might work. The special retry for rejected thinking-level configuration uses different cooldown durations: it assigns 90 seconds to model-missing failures, while the main loop assigns 30 minutes; its quota cooldown is fixed at 15 minutes rather than applying the main loop's provider retry-after logic (`server/geminiOrchestrator.ts`, `createInteractionJsonWithFallback`). The error parser and route behavior have unit coverage only for model-unavailable recognition, not for the orchestration paths.
 
 ### P1 — Quality gates can accept an unevaluated or low-scoring patch
 
