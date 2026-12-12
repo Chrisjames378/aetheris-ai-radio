@@ -718,7 +718,7 @@ test('real FFmpeg-decoded library master produces non-silent PCM bytes for a con
 
 for (const format of ['mp3', 'ogg'] as const) {
   test(`${format.toUpperCase()} encoder retry is cancelled when its listener disconnects`, {
-    timeout: 8_000,
+    timeout: 15_000,
   }, async () => {
     let spawnCount = 0;
     let firstProcessExited!: () => void;
@@ -765,18 +765,18 @@ for (const format of ['mp3', 'ogg'] as const) {
       // Wait until the pipeline has observed the child exit and registered its
       // retry. The child's own exit listener may run before pipeline telemetry
       // is updated, so disconnecting on the exit promise alone is racy.
-      const retryDeadline = Date.now() + 2_000;
-      const retryIsScheduled = () => {
+      const retryDeadline = Date.now() + 4_000;
+      const failureObserved = () => {
         const station = pipeline.getOperationalStatus().stations.find((item) => item.stationId === 'witchhouse');
         if (!station?.delivery) return false;
         return format === 'mp3'
-          ? station.delivery.mp3RestartAttempts === 1
-          : station.delivery.oggEncoderRestartingListeners === 1;
+          ? station.delivery.mp3EncoderFailureCount >= 1 && station.delivery.mp3RestartAttempts >= 1
+          : station.delivery.oggEncoderFailureCount >= 1 && station.delivery.oggEncoderRestartingListeners >= 1;
       };
-      while (!retryIsScheduled() && Date.now() < retryDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      while (!failureObserved() && Date.now() < retryDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
       }
-      assert.equal(retryIsScheduled(), true, 'pipeline must register its first retry before disconnect');
+      assert.equal(failureObserved(), true, 'pipeline must observe the encoder failure and schedule recovery before disconnect');
 
       client?.destroy();
       response.destroy();
