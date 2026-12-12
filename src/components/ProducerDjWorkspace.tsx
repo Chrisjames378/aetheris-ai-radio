@@ -4,6 +4,7 @@ import { PRODUCER_QUALITY_GATES, evaluateProducerGate, type ProducerGateEvidence
 import { planQueueTransition } from '../lib/djQueuePlanner';
 import { reduceContinuity, shouldAttemptReconnect, type ContinuitySnapshot } from '../lib/broadcastContinuity';
 import { assessMobileAudioReadiness } from '../lib/mobileAudioReadiness';
+import { clearProducerWorkspace, loadProducerWorkspace, saveProducerWorkspace } from '../lib/producerWorkspaceStorage';
 
 const panel = 'rounded-xl border border-white/10 bg-[#11161D]/95 p-4 sm:p-5';
 const field = 'mt-1 w-full rounded-md border border-white/15 bg-[#090D12] px-3 py-2 text-sm text-white outline-none focus:border-amber-400';
@@ -15,6 +16,9 @@ export function ProducerDjWorkspace() {
   const [project, setProject] = useState<ProducerProject | null>(null);
   const [evidence, setEvidence] = useState<Record<string, ProducerGateEvidence[]>>({});
   const [notice, setNotice] = useState('');
+  const [storageReady, setStorageReady] = useState(false);
+  const [storageRecoveryRequired, setStorageRecoveryRequired] = useState(false);
+  const [storageStatus, setStorageStatus] = useState('Loading saved producer workspace…');
   const [fromDuration, setFromDuration] = useState('210');
   const [toDuration, setToDuration] = useState('195');
   const [fromBpm, setFromBpm] = useState('120');
@@ -22,6 +26,56 @@ export function ProducerDjWorkspace() {
   const [overlap, setOverlap] = useState('8000');
   const [continuity, setContinuity] = useState<ContinuitySnapshot>({ state: 'playing', consecutiveFailures: 0 });
   const [mobile, setMobile] = useState({ audioContextAvailable: true, mediaElementAvailable: true, secureContext: window.isSecureContext, documentVisible: document.visibilityState === 'visible', networkOnline: navigator.onLine, autoplayBlocked: false });
+
+  useEffect(() => {
+    try {
+      const loaded = loadProducerWorkspace(window.localStorage);
+      if (!loaded.ok) {
+        setStorageStatus(loaded.error);
+        setStorageRecoveryRequired(true);
+        return;
+      }
+      if (loaded.draft) {
+        setBrief(loaded.draft.brief);
+        setProject(loaded.draft.project);
+        setEvidence(loaded.draft.evidence);
+        setStorageStatus('Restored your producer draft from this browser.');
+      } else {
+        setStorageStatus('Local draft storage is ready.');
+      }
+      setStorageReady(true);
+    } catch {
+      setStorageStatus('Browser storage is unavailable; you can continue, but this workspace will not survive a reload.');
+      setStorageReady(true);
+    }
+  }, []);
+
+  const startFreshWorkspace = () => {
+    try {
+      const cleared = clearProducerWorkspace(window.localStorage);
+      if (!cleared.ok) {
+        setStorageStatus(cleared.error);
+        return;
+      }
+      setProject(null);
+      setEvidence({});
+      setStorageRecoveryRequired(false);
+      setStorageReady(true);
+      setStorageStatus('Started a fresh workspace. The invalid saved draft was cleared on this device.');
+    } catch {
+      setStorageStatus('Could not access browser storage to reset the saved draft.');
+    }
+  };
+
+  useEffect(() => {
+    if (!storageReady) return;
+    try {
+      const saved = saveProducerWorkspace(window.localStorage, { brief, project, evidence });
+      setStorageStatus(saved.ok ? 'Draft saved on this device.' : saved.error);
+    } catch {
+      setStorageStatus('Browser storage is unavailable; this workspace may not survive a reload.');
+    }
+  }, [brief, project, evidence, storageReady]);
 
   const transition = useMemo(() => {
     try {
@@ -116,7 +170,7 @@ export function ProducerDjWorkspace() {
             <label className={label}>Vocal direction<select className={field} value={brief.vocalMode} onChange={e=>updateBrief('vocalMode',e.target.value)}><option value="instrumental">Instrumental</option><option value="vocal">Vocal</option><option value="undecided">Undecided</option></select></label>
             <label className={label + ' sm:col-span-2'}>Creative direction<textarea className={field} rows={3} value={brief.creativeDirection} onChange={e=>updateBrief('creativeDirection',e.target.value)} placeholder="Describe the sound, energy, references and intended audience." /></label>
           </div>
-          <div className="mt-3 flex flex-wrap items-center gap-3"><button type="button" className={button} onClick={createProject}>Create production brief</button>{project && <span className="text-xs text-[#9AA6B2]">Revision {project.revision} · {project.stage.replace('_',' ')}</span>}</div>
+          <div className="mt-3 flex flex-wrap items-center gap-3"><button type="button" className={button} onClick={createProject} disabled={!storageReady}>Create production brief</button>{project && <span className="text-xs text-[#9AA6B2]">Revision {project.revision} · {project.stage.replace('_',' ')}</span>}<span role="status" aria-live="polite" className="text-xs text-[#9AA6B2]">{storageStatus}</span>{storageRecoveryRequired && <button type="button" className={button} onClick={startFreshWorkspace}>Start fresh and clear invalid saved draft</button>}</div>
           {project && <div className="mt-4 rounded-lg border border-white/10 bg-black/20 p-3"><div className="flex justify-between gap-3"><strong className="text-sm text-white">{project.brief.title}</strong><span className="text-xs text-amber-200">{project.status}</span></div><div className="mt-2 flex flex-wrap gap-1.5">{['concept','composition','arrangement','sound_design','mix','master','ready'].map((stage,i)=><span key={stage} className={'rounded px-2 py-1 text-[10px] '+(i<=['concept','composition','arrangement','sound_design','mix','master','ready'].indexOf(project.stage)?'bg-amber-400/15 text-amber-200':'bg-white/5 text-[#687482]')}>{stage.replace('_',' ')}</span>)}</div><button type="button" className={button+' mt-3'} onClick={advance} disabled={project.stage==='ready' || project.status!=='active'}>Advance one stage</button></div>}
         </section>
 

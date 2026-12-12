@@ -14,7 +14,8 @@
     "testProducer": "tsx --test server/producerWorkflow.test.ts",
     "testWorkflows": "tsx --test server/nextFiveWorkflows.test.ts",
     "testStationEvolution": "tsx --test server/stationEvolution.test.ts",
-    "testStationBootstrap": "tsx --test server/additionalStationRegistry.test.ts"
+    "testStationBootstrap": "tsx --test server/additionalStationRegistry.test.ts",
+    "testProducerWorkspaceStorage": "tsx --test server/producerWorkspaceStorage.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
