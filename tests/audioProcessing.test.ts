@@ -49,7 +49,7 @@ test('ten-band EQ boosts an in-band signal and rejects unsafe controls', () => {
   const source=Float32Array.from({length},(_,index)=>0.2*Math.sin(2*Math.PI*frequency*index/sampleRate));
   const gains=Array(10).fill(0); gains[5]=6;
   const output=applyGraphicEqualizer([source],sampleRate,gains)[0];
-  const rms=(values)=>Math.sqrt(values.reduce((sum,value)=>sum+value*value,0)/values.length);
+  const rms=(values: Float32Array)=>Math.sqrt(Array.from(values).reduce((sum:number,value:number)=>sum+value*value,0)/values.length);
   assert.ok(rms(output.slice(1000))>rms(source.slice(1000))*1.5);
   assert.throws(()=>applyGraphicEqualizer([source],sampleRate,[...gains,0]));
   const invalid=[...gains]; invalid[0]=13;
