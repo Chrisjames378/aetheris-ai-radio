@@ -30,6 +30,11 @@ const MAX_TOTAL_CHANNEL_SAMPLES = 24_000_000;
 const MAX_OVERLAP_SECONDS = 12;
 const EQUAL_POWER_OVERLAP_HEADROOM = 1 / Math.SQRT2;
 
+export function normalizeDjMasterVolume(value: number): number {
+  if (!Number.isFinite(value)) throw new Error('Master volume must be a finite value.');
+  return Math.max(0, Math.min(1, value));
+}
+
 export function calculatePlaybackRmsGain(channels: readonly Float32Array[]): number {
   if (!channels.length || channels.length > 2 || channels.some((channel) => !channel.length || channel.length !== channels[0].length)) {
     throw new Error('Playback level matching requires equal-length mono or stereo audio.');
@@ -80,6 +85,8 @@ export class LocalDjPlaybackEngine {
   private sources: AudioBufferSourceNode[] = [];
   private gains: GainNode[] = [];
   private masterGain: GainNode | null = null;
+  private outputGain: GainNode | null = null;
+  private masterVolume = 0.8;
   private timer: ReturnType<typeof setInterval> | null = null;
   private baseTime = 0;
   private schedule: LocalDjScheduleEntry[] = [];
@@ -131,8 +138,12 @@ export class LocalDjPlaybackEngine {
       const baseTime = context.currentTime + 0.15;
       const masterGain = context.createGain();
       masterGain.gain.setValueAtTime(1, baseTime);
-      masterGain.connect(context.destination);
+      const outputGain = context.createGain();
+      outputGain.gain.setValueAtTime(this.masterVolume, baseTime);
+      masterGain.connect(outputGain);
+      outputGain.connect(context.destination);
       this.masterGain = masterGain;
+      this.outputGain = outputGain;
       const endTime = schedule[schedule.length - 1].startOffsetSeconds + schedule[schedule.length - 1].durationSeconds;
       this.schedule = schedule;
       this.sources = [];
@@ -191,6 +202,11 @@ export class LocalDjPlaybackEngine {
     this.emit({ positionSeconds: position, trackIndex: index, currentTrackId: track.id, currentTrackTitle: track.title });
   }
 
+  setMasterVolume(value: number): void {
+    this.masterVolume = normalizeDjMasterVolume(value);
+    if (this.context && this.outputGain) this.outputGain.gain.setTargetAtTime(this.masterVolume, this.context.currentTime, 0.02);
+  }
+
   async pause(): Promise<void> {
     if (!this.context || this.snapshot.status !== 'playing') return;
     await this.context.suspend();
@@ -219,6 +235,8 @@ export class LocalDjPlaybackEngine {
     this.gains = [];
     this.masterGain?.disconnect();
     this.masterGain = null;
+    this.outputGain?.disconnect();
+    this.outputGain = null;
     this.schedule = [];
     this.tracks = [];
     const context = this.context;
