@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { advanceProducerStage, completeProducerProject, recordProducerDecision } from '../lib/producerWorkflow';
 import { analyzeAudioBlob, type AudioAnalysis } from '../lib/audioAnalysis';
+import { processAudioBlob } from '../lib/audioProcessing';
 import { PRODUCER_QUALITY_GATES, evaluateProducerGate, type ProducerGateEvidence } from '../lib/producerQualityGates';
 import { createProductionLink, loadProductionLink, saveProductionLink, type ProductionLink } from '../lib/productionWorkflowBridge';
 import { listMusicProjects, listMusicTracks, updateMusicTrack, type MusicProject, type MusicTrack } from '../lib/musicLibrary';
@@ -21,6 +22,10 @@ export function ProductionWorkspace() {
   const [analysis,setAnalysis] = useState<Record<string,AudioAnalysis>>({});
   const [analyzingId,setAnalyzingId] = useState('');
   const [decisionNote,setDecisionNote] = useState('');
+  const [gainDb,setGainDb] = useState(0);
+  const [fadeInSeconds,setFadeInSeconds] = useState(0);
+  const [fadeOutSeconds,setFadeOutSeconds] = useState(0);
+  const [processingId,setProcessingId] = useState('');
 
   const refresh = useCallback(async () => {
     const [nextProjects,nextTracks] = await Promise.all([listMusicProjects(),listMusicTracks()]);
@@ -78,6 +83,47 @@ export function ProductionWorkspace() {
       try { saveProductionLink(updatedLink); setLink(updatedLink); }
       catch (error) { setNotice(error instanceof Error ? error.message : 'Could not save evidence.'); }
     }
+  };
+
+  const createProcessedRevision = async (track: MusicTrack) => {
+    if (!track.projectId) { setNotice('This asset is not attached to a production project.'); return; }
+    setProcessingId(track.id);
+    setNotice('Processing a new audio revision locally. The original will remain unchanged…');
+    try {
+      const audioBlob = await processAudioBlob(track.audioBlob, { gainDb, fadeInSeconds, fadeOutSeconds });
+      const saved = await import('../lib/musicLibrary').then(({ saveMusicTrack }) => saveMusicTrack({
+        projectId: track.projectId,
+        versionOfTrackId: track.id,
+        parentTrackId: track.parentTrackId,
+        kind: track.kind,
+        title: track.title,
+        genre: track.genre,
+        tempoBpm: track.tempoBpm,
+        durationSeconds: track.durationSeconds,
+        key: track.key,
+        mood: track.mood,
+        provider: 'Aetheris local audio processor',
+        providerModel: 'PCM16 WAV processor',
+        providerPrompt: `Gain ${gainDb} dB; fade-in ${fadeInSeconds}s; fade-out ${fadeOutSeconds}s; source ${track.id} v${track.version}`,
+        licenseName: track.licenseName,
+        rightsHolder: track.rightsHolder,
+        usagePermission: track.usagePermission,
+        status: 'draft',
+        mimeType: 'audio/wav',
+        audioBlob,
+        artworkBlob: track.artworkBlob,
+        generatedText: track.generatedText,
+      }));
+      if (link) {
+        const next = { ...link, trackIds: [...new Set([...link.trackIds, saved.id])] };
+        saveProductionLink(next);
+        setLink(next);
+      }
+      await refresh();
+      setNotice(`Created non-destructive WAV revision v${saved.version}. Original ${track.id} remains in the Library.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not create processed revision.');
+    } finally { setProcessingId(''); }
   };
 
   const analyzeTrack = async (track: MusicTrack) => {
@@ -179,11 +225,24 @@ export function ProductionWorkspace() {
     </section>}
     <section className={panel}>
       <h2 className="text-lg font-semibold text-white">Linked Music Library assets</h2>
+      <div className="mt-3 grid grid-cols-1 gap-3 rounded-lg border border-white/10 bg-black/20 p-3 sm:grid-cols-3">
+        <label className="text-xs text-[#B7C1CC]">Gain (dB)
+          <input type="number" min="-24" max="12" step="0.5" value={gainDb} onChange={(event)=>setGainDb(Number(event.target.value))} className="mt-1 w-full rounded-md border border-white/10 bg-[#0B0D11] px-2 py-2 text-sm text-white"/>
+        </label>
+        <label className="text-xs text-[#B7C1CC]">Fade in (seconds)
+          <input type="number" min="0" max="300" step="0.5" value={fadeInSeconds} onChange={(event)=>setFadeInSeconds(Number(event.target.value))} className="mt-1 w-full rounded-md border border-white/10 bg-[#0B0D11] px-2 py-2 text-sm text-white"/>
+        </label>
+        <label className="text-xs text-[#B7C1CC]">Fade out (seconds)
+          <input type="number" min="0" max="300" step="0.5" value={fadeOutSeconds} onChange={(event)=>setFadeOutSeconds(Number(event.target.value))} className="mt-1 w-full rounded-md border border-white/10 bg-[#0B0D11] px-2 py-2 text-sm text-white"/>
+        </label>
+        <p className="text-[11px] text-[#84909E] sm:col-span-3">Creates a new PCM16 WAV version. Gain is peak-limited to prevent clipping; fade settings are applied to the new copy only. Original audio is preserved.</p>
+      </div>
       {projectTracks.length===0 ? <p className="mt-2 text-sm text-[#8995A3]">No saved audio assets are attached to this project yet. Generate a track in AI Creator and use “Start production + save master”.</p> :
       <div className="mt-3 space-y-3">{projectTracks.map((track)=><div key={track.id} className="rounded-lg border border-white/10 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2"><div><strong className="text-sm text-white">{track.title}</strong><p className="text-xs text-[#9AA4B2]">v{track.version} · {track.provider} / {track.providerModel} · {track.mimeType} · {Math.ceil(track.audioBytes/1024)} KiB</p></div><span className="text-xs text-amber-200">{track.status}</span></div>
         <audio controls preload="metadata" className="mt-3 w-full" src={audioUrls[track.id]} />
         <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={button} disabled={analyzingId===track.id} onClick={()=>void analyzeTrack(track)}>{analyzingId===track.id?'Analysing…':'Analyse audio'}</button><button type="button" className={button} disabled={busy||track.status==='review'} onClick={()=>void markTrack(track.id,'review')}>Send to review</button><button type="button" className={button} disabled={busy||track.status==='approved'} onClick={()=>void markTrack(track.id,'approved')}>Approve master</button></div>
+        <button type="button" className={button+' mt-2'} disabled={processingId===track.id||track.kind!=='master'} onClick={()=>void createProcessedRevision(track)}>{processingId===track.id?'Processing locally…':'Create processed WAV revision'}</button>
         {analysis[track.id] && <div className="mt-3 rounded-md border border-white/10 bg-black/20 p-3"><p className="text-xs font-semibold text-white">Local audio diagnostics</p><div className="mt-2 grid grid-cols-2 gap-2 text-[11px] text-[#B7C1CC] sm:grid-cols-3"><span>Duration: {analysis[track.id].durationSeconds.toFixed(2)}s</span><span>Sample rate: {analysis[track.id].sampleRate} Hz</span><span>Channels: {analysis[track.id].channelCount}</span><span>Sample peak: {analysis[track.id].peakAmplitude.toFixed(4)}</span><span>RMS: {analysis[track.id].rmsAmplitude.toFixed(4)}</span><span>Clipped: {(analysis[track.id].clippedSampleRatio*100).toFixed(3)}%</span></div>{analysis[track.id].warnings.length>0?<ul className="mt-2 list-disc pl-4 text-[11px] text-amber-200">{analysis[track.id].warnings.map((warning)=><li key={warning}>{warning}</li>)}</ul>:<p className="mt-2 text-[11px] text-emerald-300">No basic silence or clipping warning detected. This is not a mastering quality certification.</p>}</div>}
       </div>)}</div>}
     </section>
