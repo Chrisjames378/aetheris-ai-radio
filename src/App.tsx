@@ -11,6 +11,7 @@ import { AiDjConsoleModal } from './components/AiDjConsoleModal';
 import { CollectiveView } from './components/CollectiveView';
 import { LiveBroadcastView } from './components/LiveBroadcastView';
 import { MidiControllerModal } from './components/MidiControllerModal';
+import { MusicCreatorView } from './components/MusicCreatorView';
 import { MoodReactiveBackgroundCanvas } from './components/MoodReactiveBackgroundCanvas';
 import { ProductionBreakdownModal } from './components/ProductionBreakdownModal';
 import { SuperintendentView } from './components/SuperintendentView';
@@ -1286,6 +1287,8 @@ export default function App() {
             onOpenMidiModal={() => setShowMidiModal(true)}
             onOpenProductionModal={() => setShowProductionModal(true)}
           />
+        ) : activeTab === 'creator' ? (
+          <MusicCreatorView />
         ) : activeTab === 'collective' ? (
           <CollectiveView
             totalModels={collective.totalModels}

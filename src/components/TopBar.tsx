@@ -16,7 +16,7 @@ import {
 import type { User } from 'firebase/auth';
 import { VisualizerMode } from '../types/radio';
 
-export type WorkspaceTab = 'broadcast' | 'synth' | 'collective' | 'superintendent';
+export type WorkspaceTab = 'broadcast' | 'synth' | 'creator' | 'collective' | 'superintendent';
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
@@ -41,6 +41,7 @@ interface TopBarProps {
 const NAV_ITEMS: { id: WorkspaceTab; label: string }[] = [
   { id: 'broadcast', label: 'Live Broadcast' },
   { id: 'synth', label: 'Synth Studio' },
+  { id: 'creator', label: 'AI Creator' },
   { id: 'collective', label: 'Collective 512' },
   { id: 'superintendent', label: 'Superintendent' },
 ];
@@ -312,9 +313,11 @@ export function TopBar({
               ? 'Live'
               : item.id === 'synth'
                 ? 'Synth'
-                : item.id === 'collective'
-                  ? 'Collective'
-                  : 'Super';
+                : item.id === 'creator'
+                  ? 'Create'
+                  : item.id === 'collective'
+                    ? 'Collective'
+                    : 'Super';
           return (
             <button
               key={item.id}
