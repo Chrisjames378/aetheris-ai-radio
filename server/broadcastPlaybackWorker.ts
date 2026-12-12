@@ -61,6 +61,11 @@ export class BroadcastPlaybackWorker {
         throw new Error('Queued broadcast asset failed ownership or rights validation.');
       }
       const pcm = await this.decode(stored.bytes, asset.format);
+      // The mixer accepts only complete 44.1 kHz stereo signed-16 PCM frames.
+      // Reject empty, malformed, or oversized decoder output before queue handoff.
+      if (!Buffer.isBuffer(pcm) || pcm.byteLength === 0 || pcm.byteLength % 4 !== 0 || pcm.byteLength > 44_100 * 4 * 300) {
+        throw new Error('Decoded broadcast audio is not valid bounded stereo PCM.');
+      }
       if (!this.deps.pipeline.enqueueMusicPcm(stationId, pcm)) {
         throw new Error('Station music queue is full or rejected decoded PCM.');
       }
