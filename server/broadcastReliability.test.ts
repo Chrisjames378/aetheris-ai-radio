@@ -10,6 +10,7 @@ import {
   isCurrentEncoderProcess,
   hasEncoderBeenStable,
   shouldHandleEncoderFailure,
+  isStationAudioSilent,
   reduceBroadcastReliability,
   recordStationRenderOutcome,
 } from './broadcastReliability.ts';
@@ -209,4 +210,16 @@ test('encoder failure ownership prevents duplicate and post-close recovery', () 
   currentOpen.closed = true;
   assert.equal(shouldHandleEncoderFailure(currentOpen.current, currentOpen.handled, currentOpen.closed), false);
   assert.equal(shouldHandleEncoderFailure(false, false, false), false);
+});
+
+
+test('station silence telemetry distinguishes the silence floor from rendered audio', () => {
+  assert.equal(isStationAudioSilent(-60), true);
+  assert.equal(isStationAudioSilent(-59.9), true);
+  assert.equal(isStationAudioSilent(-59.8), false);
+  assert.equal(isStationAudioSilent(-18), false);
+  assert.equal(isStationAudioSilent(-70, -65), true);
+  assert.equal(isStationAudioSilent(-64, -65), false);
+  assert.throws(() => isStationAudioSilent(Number.NaN));
+  assert.throws(() => isStationAudioSilent(-20, 1));
 });
