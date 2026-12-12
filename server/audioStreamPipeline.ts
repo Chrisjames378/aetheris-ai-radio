@@ -1,4 +1,5 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
+import { calculateBroadcastRetryDelay } from './broadcastReliability.ts';
 import type { Request, Response } from 'express';
 import { normToParamValue } from '../src/audio/automationConfig.ts';
 import {
@@ -798,6 +799,7 @@ class StationStreamChannel {
   private oggClients = new Set<OggStreamClient>();
   private oggEncoderRestartCount = 0;
   private oggEncoderFailureCount = 0;
+  private oggEncoderRecoveryExhaustedCount = 0;
 
   constructor(stationId: StationGenre, initialPatch: SynthPatch) {
     this.stationId = stationId;
@@ -989,6 +991,7 @@ class StationStreamChannel {
       this.oggEncoderFailureCount += 1;
       if (client.restartAttempts >= 5) {
         client.restartExhausted = true;
+        this.oggEncoderRecoveryExhaustedCount += 1;
         client.closed = true;
         this.oggClients.delete(client);
         if (!client.res.destroyed && !client.res.writableEnded) client.res.end();
@@ -997,7 +1000,7 @@ class StationStreamChannel {
       }
       client.restartAttempts += 1;
       this.oggEncoderRestartCount += 1;
-      const delayMs = Math.min(30_000, 1_000 * 2 ** (client.restartAttempts - 1));
+      const delayMs = calculateBroadcastRetryDelay(client.restartAttempts);
       client.restartTimer = setTimeout(() => {
         client.restartTimer = null;
         if (!client.closed && !client.res.destroyed && !client.res.writableEnded) {
@@ -1008,6 +1011,9 @@ class StationStreamChannel {
     };
     proc.on('error', (error: Error) => {
       handleFailure(error.message);
+    });
+    proc.stdin.on('error', (error: Error) => {
+      handleFailure(`encoder input: ${error.message}`);
     });
     proc.on('exit', (code, signal) => {
       handleFailure(`exit code=${code}, signal=${signal ?? 'none'}`);
@@ -1303,6 +1309,8 @@ class StationStreamChannel {
       mp3RestartExhausted: this.mp3RestartExhausted,
       oggEncoderRestartCount: this.oggEncoderRestartCount,
       oggEncoderFailureCount: this.oggEncoderFailureCount,
+      oggEncoderRecoveryExhaustedCount: this.oggEncoderRecoveryExhaustedCount,
+      oggEncoderRestartingListeners: [...this.oggClients].filter((client) => !client.closed && client.proc === null && client.restartTimer !== null).length,
     };
   }
 
@@ -1322,7 +1330,7 @@ class StationStreamChannel {
       crossfading: this.crossfadeRemaining > 0,
       voiceActive: this.voiceQueue.length > 0,
       mp3EncoderActive: Boolean(this.mp3Encoder && !this.mp3Encoder.killed),
-      oggEncoderActive: this.oggClients.size > 0,
+      oggEncoderActive: [...this.oggClients].some((client) => Boolean(client.proc && !client.proc.killed)),
       bar: Math.floor(step64 / 16) % 4,
       step: step64 % 16,
       lastComposedAt: this.lastComposedAt,
