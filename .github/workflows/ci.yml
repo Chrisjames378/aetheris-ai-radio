@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, fix/live-radio-stream-routing]
   push:
-    branches: [main, fix/live-radio-stream-routing, feat/ai-collective-multi-model-upgrade, integration/ai-radio-mainline]
+    branches: [main, fix/live-radio-stream-routing, feat/ai-collective-multi-model-upgrade]
 
 permissions:
   contents: read
