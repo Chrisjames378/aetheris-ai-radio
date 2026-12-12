@@ -573,7 +573,7 @@ export class SwarmSuperintendent {
       modelStack: {
         orchestration: `${getModelRoute('composition').primary} (task-routed multi-pass)`,
         reasoningDepth: `${getModelRoute('composition').thinkingLevel.toUpperCase()} thinking + peer handoffs`,
-        critic: process.env.AETHERIS_AI_COUNCIL_ENABLED === 'false' ? `${getModelRoute('evaluation').primary} (7-axis critic)` : `${getModelRoute('evaluation').primary} + ${process.env.AETHERIS_AI_COUNCIL_MODEL?.trim() || 'gemini-4-argon'} (parallel independent critic council)`,
+        critic: process.env.AETHERIS_AI_COUNCIL_ENABLED === 'true' ? `${getModelRoute('evaluation').primary} + ${process.env.AETHERIS_AI_COUNCIL_MODEL?.trim() || 'gemini-4-argon'} (parallel independent critic council)` : `${getModelRoute('evaluation').primary} (single-model critic)`,
         embeddings: 'gemini-embedding-2',
         voice: 'gemini-3.8-flash-tts',
       },
