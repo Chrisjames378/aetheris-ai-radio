@@ -18,5 +18,5 @@ ENV NODE_ENV=production
 ENV PORT=3000
 EXPOSE 3000
 
-# Bun executes the TypeScript Express server directly; no tsx runtime shim.
+# Bun executes the TypeScript Express server directly.
 CMD ["bun", "run", "server.ts"]
