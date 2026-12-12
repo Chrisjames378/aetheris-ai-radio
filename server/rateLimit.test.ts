@@ -28,3 +28,13 @@ test('does not consume quota for a rejected request', () => {
   assert.equal(rejected.remaining, 0);
   assert.equal(limiter.consume('client-a').allowed, false);
 });
+
+test('bounds stored client keys when many unique clients arrive', () => {
+  const limiter = new FixedWindowRateLimiter(1, 5_000, () => 50_000, 2);
+  assert.equal(limiter.consume('client-a').allowed, true);
+  assert.equal(limiter.consume('client-b').allowed, true);
+  assert.equal(limiter.consume('client-c').allowed, true);
+  // The limiter evicts old buckets to keep memory bounded under key churn.
+  assert.equal(limiter.consume('client-c').allowed, false);
+  assert.equal(limiter.consume('client-a').allowed, true);
+});
