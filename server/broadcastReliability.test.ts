@@ -267,3 +267,47 @@ test('sustained silence recovery requires listeners and is limited to once per e
   assert.equal(shouldRecoverSilentStation(true, 2, true), false, 'do not loop recovery during one silence episode');
   assert.throws(() => shouldRecoverSilentStation(true, -1, false));
 });
+
+
+test('silent-station recovery rearms only after sustained audible output and respects listener changes', () => {
+  let monitor = createStationSilenceMonitorState();
+  let recoveryAttempted = false;
+  let recoveries = 0;
+
+  // A disconnected station must not spend its recovery attempt.
+  for (let i = 0; i < 25; i += 1) {
+    monitor = updateStationSilenceMonitor(monitor, -60);
+  }
+  assert.equal(monitor.sustainedSilence, true);
+  assert.equal(shouldRecoverSilentStation(monitor.sustainedSilence, 0, recoveryAttempted), false);
+  assert.equal(recoveries, 0);
+
+  // A listener joining during the same silent episode triggers exactly one rebuild.
+  if (shouldRecoverSilentStation(monitor.sustainedSilence, 1, recoveryAttempted)) {
+    recoveryAttempted = true;
+    recoveries += 1;
+  }
+  assert.equal(recoveries, 1);
+  assert.equal(shouldRecoverSilentStation(monitor.sustainedSilence, 1, recoveryAttempted), false);
+
+  // One audible block is not enough to re-arm recovery.
+  monitor = updateStationSilenceMonitor(monitor, -18);
+  assert.equal(monitor.sustainedSilence, true);
+  assert.equal(shouldRecoverSilentStation(monitor.sustainedSilence, 1, recoveryAttempted), false);
+
+  // The configured audible hysteresis clears the episode; a later full silence
+  // window may then trigger one new recovery attempt.
+  monitor = updateStationSilenceMonitor(monitor, -18);
+  monitor = updateStationSilenceMonitor(monitor, -18);
+  assert.equal(monitor.sustainedSilence, false);
+  recoveryAttempted = false;
+  for (let i = 0; i < 25; i += 1) {
+    monitor = updateStationSilenceMonitor(monitor, -60);
+  }
+  assert.equal(monitor.sustainedSilence, true);
+  if (shouldRecoverSilentStation(monitor.sustainedSilence, 1, recoveryAttempted)) {
+    recoveryAttempted = true;
+    recoveries += 1;
+  }
+  assert.equal(recoveries, 2);
+});
