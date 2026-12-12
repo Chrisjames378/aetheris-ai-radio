@@ -104,6 +104,7 @@ class BroadcastEngine {
   private scheduleSeq = 0;
   private consecutiveLoopErrors = 0;
   private lastAutoRunAt = 0;
+  private autonomousTimers: NodeJS.Timeout[] = [];
   private quotaCooldownUntil = 0;
   public autoDj: AutoDjConfig = {
     enabled: true,
@@ -1904,7 +1905,7 @@ class BroadcastEngine {
     this.streamPipeline.start();
 
     // Broadcast live server-stream telemetry at 1 Hz to connected UI sessions
-    setInterval(() => {
+    this.autonomousTimers.push(setInterval(() => {
       if (this.clients.size === 0) return;
       this.broadcastAll({
         type: 'stream:telemetry',
@@ -1913,17 +1914,17 @@ class BroadcastEngine {
           serverEpochMs: Date.now(),
         },
       });
-    }, 1000);
+    }, 1000));
 
     // Auto-DJ bar-aligned harmonic drift loop (runs when WS or HTTP stream listeners are active)
-    setInterval(() => {
+    this.autonomousTimers.push(setInterval(() => {
       if (this.clients.size > 0 || this.streamPipeline.getTotalHttpListeners() > 0) {
         this.runAutoDjTick();
       }
-    }, 3000);
+    }, 3000));
 
     // Runs 24/7 with quota-aware cadence: AI DJ produces & mixes new multi-model tracks
-    setInterval(() => {
+    this.autonomousTimers.push(setInterval(() => {
       if (!process.env.GEMINI_API_KEY) return;
       if (this.autoDj.enabled && this.autoDj.autoProduceTracks === false) return;
       const now = Date.now();
@@ -1997,9 +1998,22 @@ class BroadcastEngine {
           }
         });
       }
-    }, 15000);
+    }, 15000));
   }
-}
+
+
+  public stopAutonomousLoop() {
+    for (const timer of this.autonomousTimers) clearInterval(timer);
+    this.autonomousTimers = [];
+    this.streamPipeline.stop();
+    for (const client of this.clients.values()) {
+      try {
+        client.ws.close(1001, 'Aetheris radio server shutting down');
+      } catch {
+        // Ignore sockets that are already closing.
+      }
+    }
+  }}
 
 export async function createApp(options: { withWebSocket?: boolean } = {}) {
   const withWebSocket = options.withWebSocket ?? true;
@@ -2515,6 +2529,31 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
 
   if (withWebSocket && server) {
     engine.startAutonomousLoop();
+
+    let shuttingDown = false;
+    const shutdown = (signal: NodeJS.Signals) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.log(`[shutdown] Received ${signal}; draining radio streams and WebSocket clients.`);
+      engine.stopAutonomousLoop();
+      const forceCloseTimer = setTimeout(() => {
+        wss?.clients.forEach((client) => client.terminate());
+        server.closeAllConnections();
+      }, 8000);
+      forceCloseTimer.unref();
+      server.close((error) => {
+        clearTimeout(forceCloseTimer);
+        if (error) {
+          console.error('[shutdown] HTTP server close failed:', error);
+          process.exitCode = 1;
+        } else {
+          console.log('[shutdown] Aetheris radio server stopped cleanly.');
+        }
+      });
+    };
+
+    process.once('SIGTERM', shutdown);
+    process.once('SIGINT', shutdown);
     server.listen(PORT, '0.0.0.0', () => {
       console.log(`Aetheris Hybrid Radio listening on http://0.0.0.0:${PORT}`);
     });
