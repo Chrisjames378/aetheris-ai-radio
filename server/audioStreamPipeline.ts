@@ -1371,6 +1371,7 @@ export class AudioStreamPipeline {
     totalFailures: number;
     consecutiveFailures: number;
     lastFailureAt: number | null;
+    lastLoggedAt: number | null;
     lastError: string | null;
   }>();
 
@@ -1443,14 +1444,18 @@ export class AudioStreamPipeline {
             totalFailures: 0,
             consecutiveFailures: 0,
             lastFailureAt: null,
+            lastLoggedAt: null,
             lastError: null,
           };
           previous.totalFailures += 1;
           previous.consecutiveFailures += 1;
           previous.lastFailureAt = now;
           previous.lastError = (error instanceof Error ? error.message : 'Unknown station render failure').slice(0, 200);
+          if (previous.lastLoggedAt === null || now - previous.lastLoggedAt >= 30_000) {
+            console.error(`[Stream ${stationId}] station render tick failed (${previous.consecutiveFailures} consecutive): ${previous.lastError}`);
+            previous.lastLoggedAt = now;
+          }
           this.stationTickHealth.set(stationId, previous);
-          console.error(`[Stream ${stationId}] station render tick failed (${previous.consecutiveFailures} consecutive): ${previous.lastError}`);
           // A single station fault must not abort the shared scheduler or starve other stations.
           this.scratchAL.fill(0);
           this.scratchAR.fill(0);
@@ -1528,6 +1533,7 @@ export class AudioStreamPipeline {
             totalFailures: 0,
             consecutiveFailures: 0,
             lastFailureAt: null,
+            lastLoggedAt: null,
             lastError: null,
           },
         };
