@@ -13,6 +13,7 @@ import { LiveBroadcastView } from './components/LiveBroadcastView';
 import { MidiControllerModal } from './components/MidiControllerModal';
 import { MoodReactiveBackgroundCanvas } from './components/MoodReactiveBackgroundCanvas';
 import { ProductionBreakdownModal } from './components/ProductionBreakdownModal';
+import { ProducerDjWorkspace } from './components/ProducerDjWorkspace';
 import { SuperintendentView } from './components/SuperintendentView';
 import { SynthStudioView } from './components/SynthStudioView';
 import { TopBar, WorkspaceTab } from './components/TopBar';
@@ -1286,6 +1287,8 @@ export default function App() {
             onOpenMidiModal={() => setShowMidiModal(true)}
             onOpenProductionModal={() => setShowProductionModal(true)}
           />
+        ) : activeTab === 'producer' ? (
+          <ProducerDjWorkspace />
         ) : activeTab === 'collective' ? (
           <CollectiveView
             totalModels={collective.totalModels}
