@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
+import type { RequestHandler } from 'express';
 import http from 'node:http';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -13,7 +14,7 @@ function wav(): Buffer {
   bytes.write('WAVE', 8, 'ascii');
   return bytes;
 }
-async function withServer(handler: express.RequestHandler, run: (origin: string) => Promise<void>) {
+async function withServer(handler: RequestHandler, run: (origin: string) => Promise<void>) {
   const app = express();
   app.use('/upload', handler);
   const server = http.createServer(app);
