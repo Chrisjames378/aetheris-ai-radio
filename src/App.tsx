@@ -1294,7 +1294,7 @@ export default function App() {
             onOpenProductionModal={() => setShowProductionModal(true)}
           />
         ) : activeTab === 'creator' ? (
-          <MusicCreatorView />
+          <MusicCreatorView onOpenProducer={() => setActiveTab('producer')} />
         ) : activeTab === 'collective' ? (
           <CollectiveView
             totalModels={collective.totalModels}
