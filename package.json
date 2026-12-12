@@ -11,7 +11,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "testAI": "tsx --test server/modelRouter.test.ts server/rateLimit.test.ts",
-    "testProducer": "tsx --test server/producerWorkflow.test.ts"
+    "testProducer": "tsx --test server/producerWorkflow.test.ts",
+    "testWorkflows": "tsx --test server/nextFiveWorkflows.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
