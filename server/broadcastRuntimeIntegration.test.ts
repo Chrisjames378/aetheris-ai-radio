@@ -72,6 +72,8 @@ test('approved library master decodes, traverses the station mixer and reaches a
     assert.equal(response.statusCode, 200);
     assert.equal(response.headers['content-type'], 'audio/wav');
     response.on('data', (chunk: Buffer) => { receivedBytes += chunk.length; });
+    await runtime.store.initialize();
+    await runtime.queue.initialize();
     await waitFor(() => receivedBytes >= 44 + 8_192, 'listener should receive initial station audio');
     const baselineBytes = receivedBytes;
 
