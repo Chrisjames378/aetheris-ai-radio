@@ -1069,11 +1069,33 @@ class StationStreamChannel {
     this.mp3FrameRing = [];
     this.mp3FrameRingBytes = 0;
 
-    // Seed with 1.5s pre-roll PCM so initial MP3 frames flush immediately
-    const preRoll = this.getPreRollPcm(STREAM_SAMPLE_RATE * 4 * 1.5);
-    if (preRoll.length > 0 && proc.stdin.writable) {
-      proc.stdin.write(preRoll);
-    }
+    let failureHandled = false;
+    const handleFailure = (reason: string) => {
+      if (failureHandled || this.mp3Encoder !== proc) return;
+      failureHandled = true;
+      this.mp3Encoder = null;
+      this.mp3EncoderFailureCount += 1;
+      try {
+        if (!proc.killed) proc.kill('SIGTERM');
+      } catch {
+        // Process may already have exited or failed to spawn.
+      }
+      if (this.mp3Clients.size === 0) return;
+      if (this.mp3RestartAttempts >= 5) {
+        this.mp3RestartExhausted = true;
+        console.error(`[Stream MP3 ${this.stationId}] encoder recovery exhausted: ${reason.slice(0, 160)}`);
+        return;
+      }
+      this.mp3RestartAttempts += 1;
+      this.mp3EncoderRestartCount += 1;
+      const delayMs = calculateBroadcastRetryDelay(this.mp3RestartAttempts);
+      if (this.mp3RestartTimer) clearTimeout(this.mp3RestartTimer);
+      this.mp3RestartTimer = setTimeout(() => {
+        this.mp3RestartTimer = null;
+        if (this.mp3Clients.size > 0 && !this.mp3Encoder) this.ensureMp3Encoder();
+      }, delayMs);
+      console.warn(`[Stream MP3 ${this.stationId}] encoder failed; retry ${this.mp3RestartAttempts}/5 scheduled in ${delayMs}ms.`);
+    };
 
     proc.stdout.on('data', (chunk: Buffer) => {
       this.mp3FrameRing.push(chunk);
@@ -1098,35 +1120,24 @@ class StationStreamChannel {
 
     proc.stderr.on('data', (errBuf: Buffer) => {
       const msg = errBuf.toString().trim();
-      if (msg) {
-        console.warn(`[Stream MP3 ${this.stationId}] ${msg}`);
-      }
+      if (msg) console.warn(`[Stream MP3 ${this.stationId}] ${msg.slice(0, 160)}`);
     });
-
-    proc.on('error', (error: Error) => {
-      console.warn(`[Stream MP3 ${this.stationId}] encoder process error: ${error.message.slice(0, 160)}`);
-    });
-
+    proc.on('error', (error: Error) => handleFailure(error.message));
+    proc.stdin.on('error', (error: Error) => handleFailure(`encoder input: ${error.message}`));
+    proc.stdout.on('error', (error: Error) => handleFailure(`encoder output: ${error.message}`));
     proc.on('exit', (code, signal) => {
-      if (this.mp3Encoder !== proc) return;
-      this.mp3Encoder = null;
-      if (this.mp3Clients.size === 0) return;
-      this.mp3EncoderFailureCount += 1;
-      if (this.mp3RestartAttempts >= 5) {
-        this.mp3RestartExhausted = true;
-        console.error(`[Stream MP3 ${this.stationId}] encoder restart limit reached (code=${code}, signal=${signal ?? 'none'}).`);
-        return;
-      }
-      this.mp3RestartAttempts += 1;
-      this.mp3EncoderRestartCount += 1;
-      const delayMs = Math.min(30_000, 1_000 * 2 ** (this.mp3RestartAttempts - 1));
-      if (this.mp3RestartTimer) clearTimeout(this.mp3RestartTimer);
-      this.mp3RestartTimer = setTimeout(() => {
-        this.mp3RestartTimer = null;
-        if (this.mp3Clients.size > 0 && !this.mp3Encoder) this.ensureMp3Encoder();
-      }, delayMs);
-      console.warn(`[Stream MP3 ${this.stationId}] encoder exited; retry ${this.mp3RestartAttempts}/5 scheduled in ${delayMs}ms.`);
+      handleFailure(`exit code=${code}, signal=${signal ?? 'none'}`);
     });
+
+    // Feed pre-roll only after all process and stream failure handlers are attached.
+    const preRoll = this.getPreRollPcm(STREAM_SAMPLE_RATE * 4 * 1.5);
+    if (preRoll.length > 0 && proc.stdin.writable) {
+      try {
+        proc.stdin.write(preRoll);
+      } catch (error) {
+        handleFailure(error instanceof Error ? error.message : 'pre-roll input failed');
+      }
+    }
   }
 
   private scheduleMp3IdleCheck() {
