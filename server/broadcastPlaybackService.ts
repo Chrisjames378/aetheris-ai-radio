@@ -31,10 +31,15 @@ export class BroadcastPlaybackService {
   }
 
   private async initializeAndStart(): Promise<boolean> {
-    await Promise.all([
+    // Wait for both persistence initializers to settle before allowing a retry.
+    // Promise.all rejects immediately, which could let a second start overlap
+    // an initializer that is still mounting or recovering its backing store.
+    const initialization = await Promise.allSettled([
       this.options.initializeAssetStore(),
       this.options.initializeStationQueue(),
     ]);
+    const failure = initialization.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (failure) throw failure.reason;
     if (this.stopRequested) return false;
     this.options.supervisor.start();
     return true;
