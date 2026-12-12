@@ -657,6 +657,12 @@ class BroadcastEngine {
       totalCyclesCompleted: this.totalCyclesCompleted,
       activeTaskForceIds: this.activeTaskForceIds,
       stations: this.stations,
+      stationCapacity: {
+        current: this.getStationIds().length,
+        core: BASE_GENRES.length,
+        autonomous: MAX_AUTONOMOUS_STATIONS,
+        total: BASE_GENRES.length + MAX_AUTONOMOUS_STATIONS,
+      },
       evolutionLog: this.evolutionLog.slice(0, 40),
       schedule: this.schedule,
       stationMemory: this.stationMemory,
@@ -1018,6 +1024,12 @@ class BroadcastEngine {
         payload: {
           station: result.stationState,
           stationMemory: this.stationMemory[newId],
+          stationCapacity: {
+            current: this.getStationIds().length,
+            core: BASE_GENRES.length,
+            autonomous: MAX_AUTONOMOUS_STATIONS,
+            total: BASE_GENRES.length + MAX_AUTONOMOUS_STATIONS,
+          },
           totalCyclesCompleted: this.totalCyclesCompleted,
           evolutionLogEntry: result.evolutionLogEntry,
         },
