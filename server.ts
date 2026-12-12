@@ -30,6 +30,11 @@ import {
 import { SwarmSuperintendent } from './server/swarmSuperintendent.ts';
 import { getAiModelTelemetry } from './server/modelRouter.ts';
 import { createIpRateLimiter } from './server/rateLimit.ts';
+import {
+  generateLyriaTrack,
+  LYRIA_PRICE_USD_PER_TRACK,
+  MusicGenerationError,
+} from './server/musicGeneration.ts';
 import { resolvePatchSpatial } from './src/audio/spatialConfig.ts';
 import {
   resolvePatchLfoMatrix,
@@ -2061,6 +2066,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
   // Public AI generation endpoints consume provider quota. Keep generous limits for normal listeners
   // while preventing a single client from exhausting the shared Gemini budget.
   const aiGenerationLimiter = createIpRateLimiter(6, 60_000, 'AI generation limit reached. Please wait one minute before trying again.');
+  const paidMusicGenerationLimiter = createIpRateLimiter(1, 60_000, 'Paid music generation is limited to one request per minute from this client.');
   const chatLimiter = createIpRateLimiter(18, 60_000, 'Chat limit reached. Please wait before sending another message.');
   const writeLimiter = createIpRateLimiter(60, 60_000, 'Write limit reached. Please wait before changing radio state.');
   const voteLimiter = createIpRateLimiter(120, 60_000, 'Voting limit reached. Please wait before voting again.');
@@ -2143,6 +2149,36 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
   });
 
   // REST API endpoints
+  app.get('/api/music/generation/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      provider: 'Google Lyria 3.5',
+      model: 'lyria-3.5',
+      enabled: process.env.AETHERIS_LYRIA_ENABLED === 'true',
+      priceUsdPerTrack: LYRIA_PRICE_USD_PER_TRACK,
+      outputFormats: ['mp3', 'wav'],
+      stemsAvailable: false,
+      durationGuidance: '30–180 seconds requested; actual duration is approximate and provider-directed.',
+    });
+  });
+
+  app.post('/api/music/generate', paidMusicGenerationLimiter, async (req, res) => {
+    try {
+      const result = await generateLyriaTrack(req.body, {
+        enabled: process.env.AETHERIS_LYRIA_ENABLED === 'true',
+        apiKey: process.env.GEMINI_API_KEY,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(result);
+    } catch (error) {
+      if (error instanceof MusicGenerationError) {
+        res.status(error.statusCode).json({ error: error.message, code: error.code });
+        return;
+      }
+      res.status(500).json({ error: 'Music generation failed.', code: 'generation_failed' });
+    }
+  });
+
   app.get('/api/state', (_req, res) => {
     res.json(engine.getSnapshot());
   });
