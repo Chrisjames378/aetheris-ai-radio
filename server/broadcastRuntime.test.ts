@@ -102,8 +102,7 @@ test('runtime rejects station aliases that have no playback worker', async () =>
 test('durable ingest queue and playback worker deliver real PCM to an HTTP listener', { timeout: 15_000 }, async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'aetheris-durable-listener-'));
   const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
-  const config = options(directory);
-  config.pipeline = pipeline;
+  const config = { ...options(directory), pipeline: pipeline as unknown as ReturnType<typeof options>['pipeline'] };
   const pcm = Buffer.alloc(44_100 * 4 / 2);
   for (let offset = 0; offset < pcm.length; offset += 4) {
     pcm.writeInt16LE(14_000, offset);
