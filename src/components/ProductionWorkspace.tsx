@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { advanceProducerStage, completeProducerProject, recordProducerDecision } from '../lib/producerWorkflow';
 import { analyzeAudioBlob, type AudioAnalysis } from '../lib/audioAnalysis';
 import { EQUALIZER_BANDS, EQUALIZER_PRESETS, processAudioBlob } from '../lib/audioProcessing';
 import { renderCrossfadeBlob } from '../lib/audioCrossfade';
 import { planAutomaticDjQueue } from '../lib/automaticDjQueue';
+import { LocalDjPlaybackEngine, type LocalDjPlaybackSnapshot } from '../lib/localDjPlayback';
 import { PRODUCER_QUALITY_GATES, evaluateProducerGate, type ProducerGateEvidence } from '../lib/producerQualityGates';
 import { createProductionLink, loadProductionLink, saveProductionLink, type ProductionLink } from '../lib/productionWorkflowBridge';
 import { listMusicProjects, listMusicTracks, updateMusicTrack, type MusicProject, type MusicTrack } from '../lib/musicLibrary';
@@ -37,6 +38,8 @@ export function ProductionWorkspace() {
   const [crossfadeBusy,setCrossfadeBusy] = useState(false);
   const [djEnergyByTrack,setDjEnergyByTrack] = useState<Record<string,number>>({});
   const [djTargetEnergy,setDjTargetEnergy] = useState(0.55);
+  const djPlayerRef = useRef<LocalDjPlaybackEngine|null>(null);
+  const [djPlayback,setDjPlayback] = useState<LocalDjPlaybackSnapshot>({status:'idle',currentTrackId:null,currentTrackTitle:null,positionSeconds:0,durationSeconds:0,trackIndex:0,trackCount:0,message:'Ready to play local library tracks.'});
 
   const refresh = useCallback(async () => {
     const [nextProjects,nextTracks] = await Promise.all([listMusicProjects(),listMusicTracks()]);
@@ -58,6 +61,38 @@ export function ProductionWorkspace() {
     id: track.id, title: track.title, tempoBpm: track.tempoBpm, key: track.key,
     energy: djEnergyByTrack[track.id] ?? null, durationSeconds: track.durationSeconds, genre: track.genre,
   })), { targetEnergy: djTargetEnergy, maxTracks: 30, maxOverlapSeconds: 8 }), [projectTracks,djEnergyByTrack,djTargetEnergy]);
+
+  const startLocalDjPlayback = async () => {
+    const queue = automaticQueue.slice(0,8).map((entry)=>projectTracks.find((track)=>track.id===entry.track.id)).filter((track): track is MusicTrack => Boolean(track));
+    if (!queue.length) { setNotice('There are no playable saved tracks in this project.'); return; }
+    if (automaticQueue.length > 8) setNotice('Mobile playback is limited to the first eight tracks in this queue.');
+    const player = djPlayerRef.current ?? new LocalDjPlaybackEngine(setDjPlayback);
+    djPlayerRef.current = player;
+    try {
+      await player.start(queue.map((track)=>({id:track.id,title:track.title,audioBlob:track.audioBlob})),Math.min(8,crossfadeOverlap),matchDjLevels);
+      setNotice('Local DJ playback started. This is device-local listening, not a live broadcast.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not start local DJ playback.');
+    }
+  };
+
+  const pauseLocalDjPlayback = async () => {
+    try { await djPlayerRef.current?.pause(); }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'Could not pause playback.'); }
+  };
+
+  const resumeLocalDjPlayback = async () => {
+    try { await djPlayerRef.current?.resume(); }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'Could not resume playback.'); }
+  };
+
+  const stopLocalDjPlayback = async () => {
+    try { await djPlayerRef.current?.stop(); }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'Could not stop playback cleanly.'); }
+  };
+
+  useEffect(() => () => { void djPlayerRef.current?.stop(); }, []);
+  useEffect(() => { if (djPlayerRef.current) void djPlayerRef.current.stop(); }, [selectedId]);
 
   const startWorkflow = () => {
     if (!project) return;
@@ -328,6 +363,21 @@ export function ProductionWorkspace() {
             <input type="range" min="0" max="1" step="0.05" value={djEnergyByTrack[track.id]??0.5} onChange={(event)=>setDjEnergyByTrack((previous)=>({...previous,[track.id]:Number(event.target.value)}))} className="mt-1 w-full accent-sky-400"/>
           </label>)}</div>
         </details>
+        <div className="mt-3 rounded-lg border border-emerald-400/20 bg-emerald-400/5 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div><h4 className="text-xs font-semibold text-emerald-100">Local DJ playback engine</h4><p className="text-[10px] text-[#84909E]">Plays saved audio from this browser with scheduled equal-power crossfades and optional RMS level matching.</p></div>
+            <span className="rounded bg-black/30 px-2 py-1 text-[10px] uppercase tracking-wide text-emerald-200">{djPlayback.status}</span>
+          </div>
+          <p className="mt-2 text-xs text-white">{djPlayback.currentTrackTitle ?? djPlayback.message}</p>
+          {djPlayback.durationSeconds>0 && <div className="mt-2"><div className="h-1.5 overflow-hidden rounded bg-white/10"><div className="h-full bg-emerald-400" style={{width:`${Math.min(100,djPlayback.positionSeconds/djPlayback.durationSeconds*100)}%`}}/></div><p className="mt-1 text-[10px] text-[#84909E] tabular-nums">{Math.floor(djPlayback.positionSeconds)}s / {Math.floor(djPlayback.durationSeconds)}s · Track {Math.min(djPlayback.trackIndex+1,djPlayback.trackCount)} of {djPlayback.trackCount}</p></div>}
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" className={button} disabled={automaticQueue.length===0||djPlayback.status==='preparing'||djPlayback.status==='playing'||djPlayback.status==='paused'} onClick={()=>void startLocalDjPlayback()}>{djPlayback.status==='ended'?'Play queue again':'Play automatic queue'}</button>
+            <button type="button" className={button} disabled={djPlayback.status!=='playing'} onClick={()=>void pauseLocalDjPlayback()}>Pause</button>
+            <button type="button" className={button} disabled={djPlayback.status!=='paused'} onClick={()=>void resumeLocalDjPlayback()}>Resume</button>
+            <button type="button" className={button} disabled={djPlayback.status==='idle'} onClick={()=>void stopLocalDjPlayback()}>Stop</button>
+          </div>
+          <p className="mt-2 text-[10px] text-[#84909E]">Mobile guardrails: maximum eight tracks, five minutes per track and 24 million decoded channel samples per session. Keep this tab open for reliable transitions; Android background/locked-screen behaviour still requires OPPO A6x testing. No upload, provider call or broadcast occurs.</p>
+        </div>
         <ol className="mt-3 space-y-2">{automaticQueue.map((entry)=><li key={entry.track.id} className="flex items-start gap-3 rounded-md border border-white/8 p-2">
           <span className="rounded bg-sky-400/15 px-2 py-1 text-xs font-semibold text-sky-200">{entry.position}</span>
           <div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold text-white">{entry.track.title}</p>
