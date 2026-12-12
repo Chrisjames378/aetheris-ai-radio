@@ -1,4 +1,38 @@
-export interface CrossfadeOptions { overlapSeconds: number; }
+export interface CrossfadeOptions { overlapSeconds: number; matchLevels?: boolean; }
+
+export interface RmsMatchResult { channels: Float32Array[]; appliedGainDb: number; rmsDbfs: number; }
+
+const TARGET_RMS_DBFS = -18;
+
+export function matchTrackRms(inputChannels: readonly Float32Array[]): RmsMatchResult {
+  if (!inputChannels.length || inputChannels.length > 2 || inputChannels.some((channel) => !channel.length || channel.length !== inputChannels[0].length)) {
+    throw new Error('RMS matching requires equal-length mono or stereo audio.');
+  }
+  let sumSquares = 0;
+  let sampleCount = 0;
+  let peak = 0;
+  for (const channel of inputChannels) for (const sample of channel) {
+    const safe = Number.isFinite(sample) ? sample : 0;
+    sumSquares += safe * safe;
+    peak = Math.max(peak, Math.abs(safe));
+    sampleCount += 1;
+  }
+  const rms = Math.sqrt(sumSquares / sampleCount);
+  const rmsDbfs = rms > 0 ? 20 * Math.log10(rms) : -Infinity;
+  if (rms < 1e-6) return { channels: inputChannels.map((channel) => new Float32Array(channel)), appliedGainDb: 0, rmsDbfs };
+  const desiredDb = TARGET_RMS_DBFS - rmsDbfs;
+  let gainDb = Math.max(-12, Math.min(6, desiredDb));
+  let gain = 10 ** (gainDb / 20);
+  if (peak * gain > 0.95) {
+    gain = 0.95 / peak;
+    gainDb = 20 * Math.log10(gain);
+  }
+  return {
+    channels: inputChannels.map((channel) => Float32Array.from(channel, (sample) => (Number.isFinite(sample) ? sample : 0) * gain)),
+    appliedGainDb: gainDb,
+    rmsDbfs,
+  };
+}
 
 export interface CrossfadePcm {
   channels: Float32Array[];
@@ -98,7 +132,11 @@ export async function renderCrossfadeBlob(
       { length: audio.numberOfChannels },
       (_, index) => new Float32Array(audio.getChannelData(index)),
     );
-    const mixed = renderCrossfadePcm(channels(first), channels(second), first.sampleRate, options.overlapSeconds);
+    const firstChannels = channels(first);
+    const secondChannels = channels(second);
+    const firstReady = options.matchLevels ? matchTrackRms(firstChannels).channels : firstChannels;
+    const secondReady = options.matchLevels ? matchTrackRms(secondChannels).channels : secondChannels;
+    const mixed = renderCrossfadePcm(firstReady, secondReady, first.sampleRate, options.overlapSeconds);
     const dataBytes = mixed.channels[0].length * mixed.channels.length * 2;
     if (dataBytes + 44 > 100 * 1024 * 1024) throw new Error('The rendered WAV would exceed the 100 MiB library limit.');
     const { encodePcm16Wav } = await import('./audioProcessing');
