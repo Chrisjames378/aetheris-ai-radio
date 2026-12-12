@@ -130,3 +130,17 @@ test('durable queue fails closed on malformed or cross-station persisted records
     await assert.rejects(() => queue.list('station_01'), /failed validation/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('queue rejects cross-station assets and invalid idempotency keys before writing', async () => {
+  const root = await fixture();
+  try {
+    const queue = new FileBroadcastStationQueue(root);
+    await queue.initialize();
+    const item = asset(new Uint8Array([8, 6, 4]));
+    await assert.rejects(() => queue.enqueue('station_02', item, 'key_02'), /station does not match/);
+    await assert.rejects(() => queue.enqueue(item.stationId, item, ' '), /idempotency key/);
+    await assert.rejects(() => queue.enqueue(item.stationId, item, 'x'.repeat(257)), /idempotency key/);
+    assert.deepEqual(await queue.list(item.stationId), []);
+    assert.deepEqual(await queue.list('station_02'), []);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
