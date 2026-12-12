@@ -5,6 +5,7 @@ import {
   StationState,
   StationStreamTelemetry,
 } from '../types/radio';
+import { getStreamReconnectDelayMs } from '../audio/streamRecovery';
 
 type StreamFormatOption = 'mp3' | 'ogg' | 'wav';
 
@@ -63,6 +64,11 @@ export function LiveStreamEndpointPanel({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const mediaSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const streamIntentRef = useRef(false);
+  const reconnectAttemptRef = useRef(0);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const stableTimerRef = useRef<number | null>(null);
+  const reconnectingRef = useRef(false);
   const onStreamStateChangeRef = useRef(onStreamStateChange);
   onStreamStateChangeRef.current = onStreamStateChange;
 
@@ -79,6 +85,42 @@ export function LiveStreamEndpointPanel({
   const activeStreamUrl = `${streamBaseUrl}${activeStreamPath}`;
   const activeStation = stations[activeStationId];
   const activeTelemetry = streamTelemetry?.[activeStationId];
+  const streamUnavailableMessage = !configuredStreamBase && typeof window !== 'undefined' && window.location.hostname.endsWith('.vercel.app')
+    ? 'Live streaming is not available from the Vercel serverless endpoint. Deploy the persistent Node radio server and set VITE_RADIO_STREAM_BASE_URL to its HTTPS origin, then redeploy this frontend.'
+    : 'Live radio endpoint interrupted. Check that the radio server is online, then reconnect.';
+
+  const clearRecoveryTimers = () => {
+    if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+    if (stableTimerRef.current !== null) window.clearTimeout(stableTimerRef.current);
+    reconnectTimerRef.current = null;
+    stableTimerRef.current = null;
+    reconnectingRef.current = false;
+  };
+
+  const scheduleReconnect = (el: HTMLAudioElement) => {
+    if (!streamIntentRef.current || reconnectTimerRef.current !== null) return;
+    const nextAttempt = reconnectAttemptRef.current + 1;
+    const delayMs = getStreamReconnectDelayMs(nextAttempt);
+    if (delayMs === null) {
+      streamIntentRef.current = false;
+      setIsBuffering(false);
+      setIsStreamPlaying(false);
+      onStreamStateChangeRef.current?.(false, null);
+      setStreamError(`${streamUnavailableMessage} Automatic recovery stopped after ${reconnectAttemptRef.current} attempts.`);
+      return;
+    }
+    reconnectAttemptRef.current = nextAttempt;
+    reconnectingRef.current = true;
+    setIsBuffering(true);
+    setStreamError(`Stream interrupted. Reconnecting (${nextAttempt}/5)…`);
+    reconnectTimerRef.current = window.setTimeout(() => {
+      reconnectTimerRef.current = null;
+      if (!streamIntentRef.current) return;
+      el.src = `${streamBaseUrl}${activeStreamPath}?ts=${Date.now()}&reconnect=${nextAttempt}`;
+      el.load();
+      void el.play().catch(() => scheduleReconnect(el));
+    }, delayMs);
+  };
 
   // Keep HTML5 <audio> volume synced with global master volume
   useEffect(() => {
@@ -90,6 +132,8 @@ export function LiveStreamEndpointPanel({
   // Stop HTTP stream playback if user starts the client Web Audio Synth
   useEffect(() => {
     if (isLocalSynthActive && isStreamPlaying) {
+      streamIntentRef.current = false;
+      clearRecoveryTimers();
       const el = audioRef.current;
       if (el) {
         el.pause();
@@ -107,24 +151,31 @@ export function LiveStreamEndpointPanel({
     const el = audioRef.current;
     if (!el || !isStreamPlaying) return;
 
+    streamIntentRef.current = true;
     setStreamError(null);
     setIsBuffering(true);
     el.src = `${streamBaseUrl}${activeStreamPath}?ts=${Date.now()}`;
     el.volume = Math.max(0, Math.min(1, masterVolume));
     void el.play().catch((err) => {
-      setIsStreamPlaying(false);
-      setIsBuffering(false);
-      onStreamStateChange?.(false, null);
-      setStreamError(
-        err instanceof Error ? err.message : 'Unable to start live stream endpoint.'
-      );
+      if (!streamIntentRef.current) return;
+      if (!reconnectingRef.current) {
+        setStreamError(err instanceof Error ? err.message : 'Unable to start live stream endpoint.');
+      }
+      scheduleReconnect(el);
     });
-  }, [activeStationId, activeStreamPath, isStreamPlaying, masterVolume, onStreamStateChange, streamBaseUrl]);
+    return () => {
+      if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+      reconnectingRef.current = false;
+    };
+  }, [activeStationId, activeStreamPath, isStreamPlaying, streamBaseUrl]);
 
   // Cleanup on unmount only
   useEffect(() => {
     const el = audioRef.current;
     return () => {
+      streamIntentRef.current = false;
+      clearRecoveryTimers();
       onStreamStateChangeRef.current?.(false, null);
       if (el) {
         el.pause();
@@ -165,6 +216,8 @@ export function LiveStreamEndpointPanel({
     if (!el) return;
 
     if (isStreamPlaying) {
+      streamIntentRef.current = false;
+      clearRecoveryTimers();
       el.pause();
       el.removeAttribute('src');
       el.load();
@@ -178,6 +231,9 @@ export function LiveStreamEndpointPanel({
       onStopLocalSynth();
     }
 
+    streamIntentRef.current = true;
+    reconnectAttemptRef.current = 0;
+    clearRecoveryTimers();
     setStreamError(null);
     setIsBuffering(true);
     try {
@@ -212,22 +268,23 @@ export function LiveStreamEndpointPanel({
         ref={audioRef}
         preload="none"
         crossOrigin="anonymous"
-        onPlaying={() => setIsBuffering(false)}
+        onPlaying={() => {
+          reconnectingRef.current = false;
+          if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = null;
+          setIsBuffering(false);
+          setStreamError(null);
+          if (stableTimerRef.current !== null) window.clearTimeout(stableTimerRef.current);
+          stableTimerRef.current = window.setTimeout(() => {
+            reconnectAttemptRef.current = 0;
+            stableTimerRef.current = null;
+          }, 30_000);
+        }}
         onWaiting={() => {
           if (isStreamPlaying) setIsBuffering(true);
         }}
-        onError={() => {
-          if (isStreamPlaying) {
-            setIsBuffering(false);
-            setIsStreamPlaying(false);
-            onStreamStateChange?.(false, null);
-            setStreamError(
-              !configuredStreamBase && typeof window !== 'undefined' && window.location.hostname.endsWith('.vercel.app')
-                ? 'Live streaming is not available from the Vercel serverless endpoint. Deploy the persistent Node radio server and set VITE_RADIO_STREAM_BASE_URL to its HTTPS origin, then redeploy this frontend.'
-                : 'Live radio endpoint interrupted. Check that the radio server is online, then reconnect.'
-            );
-          }
-        }}
+        onError={() => { if (audioRef.current) scheduleReconnect(audioRef.current); }}
+        onStalled={() => { if (audioRef.current) scheduleReconnect(audioRef.current); }}
       />
 
       {/* Header & Direct Stream Controls */}

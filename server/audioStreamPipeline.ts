@@ -1,5 +1,7 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
 import type { Request, Response } from 'express';
+import { recordOperationalEvent } from './operationalTelemetry.ts';
+import { getDroppedRenderBlockCount, getStreamReconnectDelayMs } from '../src/audio/streamRecovery.ts';
 import { normToParamValue } from '../src/audio/automationConfig.ts';
 import {
   computeSyncedLfoHz,
@@ -769,6 +771,12 @@ class StationStreamChannel {
   private lastComposedAt = Date.now();
   private lastRmsDb = -60;
   private lastPeakDb = -60;
+  private renderLoopLateTicks = 0;
+  private skippedAudioWrites = 0;
+  private encoderFailures = 0;
+  private reconnects = 0;
+  private droppedAudioBlocks = 0;
+  private lastLateEventAt = 0;
 
   private wavClients = new Set<HttpWavClient>();
   private mp3Clients = new Set<HttpEncodedClient>();
@@ -776,6 +784,9 @@ class StationStreamChannel {
   private mp3FrameRing: Buffer[] = [];
   private mp3FrameRingBytes = 0;
   private mp3IdleTimer: NodeJS.Timeout | null = null;
+  private mp3RecoveryTimer: NodeJS.Timeout | null = null;
+  private mp3RecoveryAttempts = 0;
+  private mp3RecoveryWindowStartedAt = 0;
 
   private oggClients = new Set<{
     res: Response;
@@ -786,6 +797,34 @@ class StationStreamChannel {
   constructor(stationId: StationGenre, initialPatch: SynthPatch) {
     this.stationId = stationId;
     this.activeDeck = new PatchSynthDeck(stationId, initialPatch, 0);
+  }
+
+  public recordRenderLoopLateness(latenessMs: number) {
+    this.renderLoopLateTicks += 1;
+    const now = Date.now();
+    if (now - this.lastLateEventAt >= 1000) {
+      this.lastLateEventAt = now;
+      recordOperationalEvent('render_loop_late', this.stationId, { latenessMs });
+    }
+  }
+
+  private recordSkippedWrite() {
+    this.skippedAudioWrites += 1;
+    this.droppedAudioBlocks += 1;
+    recordOperationalEvent('audio_write_skipped', this.stationId, { skippedWrites: 1, droppedAudioBlocks: 1 });
+    recordOperationalEvent('audio_dropped', this.stationId, { droppedAudioBlocks: 1 });
+  }
+
+  private recordEncoderFailure() {
+    this.encoderFailures += 1;
+    recordOperationalEvent('encoder_failure', this.stationId, { encoderRestarts: this.encoderFailures });
+  }
+
+  public recordDroppedAudioBlocks(blocks: number) {
+    const boundedBlocks = Math.max(0, Math.min(1_000_000, Math.floor(blocks)));
+    if (boundedBlocks === 0) return;
+    this.droppedAudioBlocks += boundedBlocks;
+    recordOperationalEvent('audio_dropped', this.stationId, { droppedAudioBlocks: boundedBlocks });
   }
 
   public updatePatch(patch: SynthPatch) {
@@ -898,6 +937,8 @@ class StationStreamChannel {
       }
       if (client.res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
         client.res.write(pcm);
+      } else {
+        this.recordSkippedWrite();
       }
     }
 
@@ -905,6 +946,8 @@ class StationStreamChannel {
     if (this.mp3Encoder && !this.mp3Encoder.killed && this.mp3Encoder.stdin.writable) {
       if (this.mp3Encoder.stdin.writableLength < MAX_CLIENT_QUEUE_BYTES) {
         this.mp3Encoder.stdin.write(pcm);
+      } else {
+        this.recordSkippedWrite();
       }
     }
 
@@ -921,6 +964,8 @@ class StationStreamChannel {
       }
       if (oggClient.proc.stdin.writableLength < MAX_CLIENT_QUEUE_BYTES) {
         oggClient.proc.stdin.write(pcm);
+      } else {
+        this.recordSkippedWrite();
       }
     }
   }
@@ -993,6 +1038,8 @@ class StationStreamChannel {
         }
         if (client.res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
           client.res.write(chunk);
+        } else {
+          this.recordSkippedWrite();
         }
       }
     });
@@ -1004,11 +1051,34 @@ class StationStreamChannel {
       }
     });
 
-    proc.on('exit', () => {
-      if (this.mp3Encoder === proc) {
-        this.mp3Encoder = null;
-      }
-    });
+    proc.on('exit', () => this.handleMp3EncoderFailure(proc));
+    proc.on('error', () => this.handleMp3EncoderFailure(proc));
+  }
+
+  private handleMp3EncoderFailure(proc: ChildProcessWithoutNullStreams) {
+    if (this.mp3Encoder !== proc) return;
+    this.mp3Encoder = null;
+    if (this.mp3Clients.size === 0) return;
+    this.recordEncoderFailure();
+    this.scheduleMp3Recovery();
+  }
+
+  private scheduleMp3Recovery() {
+    if (this.mp3Clients.size === 0 || this.mp3RecoveryTimer) return;
+    const now = Date.now();
+    if (now - this.mp3RecoveryWindowStartedAt > 60_000) {
+      this.mp3RecoveryWindowStartedAt = now;
+      this.mp3RecoveryAttempts = 0;
+    }
+    const delay = getStreamReconnectDelayMs(this.mp3RecoveryAttempts + 1);
+    if (delay === null) return;
+    this.mp3RecoveryAttempts += 1;
+    this.reconnects += 1;
+    recordOperationalEvent('stream_client_reconnect', this.stationId, { reconnects: 1 });
+    this.mp3RecoveryTimer = setTimeout(() => {
+      this.mp3RecoveryTimer = null;
+      if (this.mp3Clients.size > 0 && !this.mp3Encoder) this.ensureMp3Encoder();
+    }, delay);
   }
 
   private scheduleMp3IdleCheck() {
@@ -1036,6 +1106,11 @@ class StationStreamChannel {
     stationName: string,
     genreLabel: string
   ) {
+    const retryAttempt = Number(req.query.reconnect);
+    if (Number.isInteger(retryAttempt) && retryAttempt > 0) {
+      this.reconnects += 1;
+      recordOperationalEvent('stream_client_reconnect', this.stationId, { reconnects: 1 });
+    }
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
@@ -1107,6 +1182,8 @@ class StationStreamChannel {
       proc.stdout.on('data', (chunk: Buffer) => {
         if (!oggClient.closed && !res.destroyed && res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
           res.write(chunk);
+        } else if (!oggClient.closed && !res.destroyed) {
+          this.recordSkippedWrite();
         }
       });
 
@@ -1123,7 +1200,18 @@ class StationStreamChannel {
       };
 
       req.on('close', cleanup);
-      proc.on('exit', cleanup);
+      proc.on('error', () => {
+        if (!oggClient.closed) this.recordEncoderFailure();
+        cleanup();
+        if (!res.destroyed) res.destroy();
+      });
+      proc.on('exit', () => {
+        if (!oggClient.closed) {
+          this.recordEncoderFailure();
+          if (!res.destroyed) res.destroy();
+        }
+        cleanup();
+      });
       return;
     }
 
@@ -1162,6 +1250,10 @@ class StationStreamChannel {
     if (this.mp3IdleTimer) {
       clearTimeout(this.mp3IdleTimer);
       this.mp3IdleTimer = null;
+    }
+    if (this.mp3RecoveryTimer) {
+      clearTimeout(this.mp3RecoveryTimer);
+      this.mp3RecoveryTimer = null;
     }
 
     for (const client of this.wavClients) {
@@ -1219,6 +1311,11 @@ class StationStreamChannel {
       peakDb: this.lastPeakDb,
       activeHttpListeners: this.getHttpListenerCount(),
       totalSecondsRendered: Math.floor(this.totalSamplesRendered / STREAM_SAMPLE_RATE),
+      renderLoopLateTicks: this.renderLoopLateTicks,
+      skippedAudioWrites: this.skippedAudioWrites,
+      encoderFailures: this.encoderFailures,
+      reconnects: this.reconnects,
+      droppedAudioBlocks: this.droppedAudioBlocks,
       crossfading: this.crossfadeRemaining > 0,
       voiceActive: this.voiceQueue.length > 0,
       mp3EncoderActive: Boolean(this.mp3Encoder && !this.mp3Encoder.killed),
@@ -1282,7 +1379,9 @@ export class AudioStreamPipeline {
     const now = Date.now();
     let ticksDue = 0;
     while (this.nextTickMs <= now && ticksDue < 2) {
+      const latenessMs = now - this.nextTickMs;
       for (const channel of this.channels.values()) {
+        if (latenessMs > 5) channel.recordRenderLoopLateness(latenessMs);
         channel.tickBlock(
           this.scratchAL,
           this.scratchAR,
@@ -1294,7 +1393,9 @@ export class AudioStreamPipeline {
       ticksDue += 1;
     }
 
-    if (now - this.nextTickMs > BLOCK_MS * 4) {
+    const droppedBlocks = getDroppedRenderBlockCount(now, this.nextTickMs, BLOCK_MS);
+    if (droppedBlocks > 0) {
+      for (const channel of this.channels.values()) channel.recordDroppedAudioBlocks(droppedBlocks);
       this.nextTickMs = now + BLOCK_MS;
     }
 
