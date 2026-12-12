@@ -71,9 +71,18 @@ export interface CommunityMixDoc {
   createdAtMs: number;
 }
 
+export interface ListenerProfileFields {
+  displayName: string;
+  bio: string;
+  preferredRegion: WorldRegionId;
+  preferredStation: StationGenre;
+  favoriteStations: StationGenre[];
+}
+
 interface FirebaseContextValue {
   user: User | null;
   authReady: boolean;
+  listenerProfile: ListenerProfileFields | null;
   cloudPresets: CloudPresetDoc[];
   communityMixes: CommunityMixDoc[];
   authBusy: boolean;
@@ -99,6 +108,7 @@ interface FirebaseContextValue {
     preferredRegion: WorldRegionId,
     preferredStation: StationGenre
   ) => Promise<void>;
+  updateListenerProfile: (profile: ListenerProfileFields) => Promise<void>;
 }
 
 const FirebaseContext = createContext<FirebaseContextValue | null>(null);
@@ -255,6 +265,8 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
+  const [listenerProfile, setListenerProfile] =
+    useState<ListenerProfileFields | null>(null);
   const [cloudPresets, setCloudPresets] = useState<CloudPresetDoc[]>([]);
   const [communityMixes, setCommunityMixes] = useState<CommunityMixDoc[]>([]);
   const [cloudError, setCloudError] = useState<string | null>(null);
@@ -263,6 +275,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
+      setListenerProfile(null);
 
       if (nextUser && nextUser.emailVerified) {
         const profilePath = `users/${nextUser.uid}`;
@@ -272,21 +285,63 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
           const profileRef = doc(db, 'users', nextUser.uid);
           const snap = await getDoc(profileRef);
           if (!snap.exists()) {
-            await setDoc(profileRef, {
-              uid: nextUser.uid,
+            const initialProfile: ListenerProfileFields = {
               displayName,
+              bio: '',
               preferredRegion: 'north_america',
               preferredStation: 'witchhouse',
+              favoriteStations: ['witchhouse'],
+            };
+            await setDoc(profileRef, {
+              uid: nextUser.uid,
+              ...initialProfile,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
+            setListenerProfile(initialProfile);
           } else {
-            await updateDoc(profileRef, {
-              displayName,
-              updatedAt: serverTimestamp(),
+            const data = snap.data();
+            const regions: WorldRegionId[] = [
+              'north_america',
+              'latin_america',
+              'europe',
+              'middle_east_africa',
+              'asia_pacific',
+              'oceania',
+            ];
+            const stations: StationGenre[] = [
+              'witchhouse',
+              'wave',
+              'future_garage',
+              'progressive_trance',
+            ];
+            setListenerProfile({
+              displayName:
+                typeof data.displayName === 'string'
+                  ? data.displayName.slice(0, 80)
+                  : displayName,
+              bio: typeof data.bio === 'string' ? data.bio.slice(0, 180) : '',
+              preferredRegion: regions.includes(data.preferredRegion)
+                ? data.preferredRegion
+                : 'north_america',
+              preferredStation: stations.includes(data.preferredStation)
+                ? data.preferredStation
+                : 'witchhouse',
+              favoriteStations: Array.isArray(data.favoriteStations)
+                ? [...new Set(data.favoriteStations.filter((station): station is StationGenre => stations.includes(station)))].slice(0, 4)
+                : stations.includes(data.preferredStation)
+                  ? [data.preferredStation]
+                  : ['witchhouse'],
             });
           }
         } catch (err) {
+          setListenerProfile({
+            displayName,
+            bio: '',
+            preferredRegion: 'north_america',
+            preferredStation: 'witchhouse',
+            favoriteStations: ['witchhouse'],
+          });
           try {
             handleFirestoreError(err, OperationType.WRITE, profilePath);
           } catch (formatted) {
@@ -493,7 +548,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         await setDoc(doc(db, 'communityMixes', mixId), {
           id: mixId,
           authorUid: user.uid,
-          authorName: (user.displayName || 'Aetheris Producer').slice(0, 80),
+          authorName: (listenerProfile?.displayName || user.displayName || 'Aetheris Producer').slice(0, 80),
           stationId,
           title: cleanTitle,
           bpm: Number(fsPatch.bpm),
@@ -508,7 +563,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
-    [user]
+    [user, listenerProfile]
   );
 
   const likeCommunityMix = useCallback(
@@ -550,6 +605,9 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
           preferredStation,
           updatedAt: serverTimestamp(),
         });
+        setListenerProfile((current) =>
+          current ? { ...current, preferredRegion, preferredStation } : current
+        );
       } catch (err) {
         try {
           handleFirestoreError(err, OperationType.UPDATE, path);
@@ -561,11 +619,47 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     [user]
   );
 
+  const updateListenerProfile = useCallback(
+    async (profile: ListenerProfileFields) => {
+      if (!user || !user.emailVerified) {
+        throw new Error('Sign in with a verified account to update your profile.');
+      }
+
+      const cleanProfile: ListenerProfileFields = {
+        displayName: profile.displayName.trim().slice(0, 80),
+        bio: profile.bio.trim().slice(0, 180),
+        preferredRegion: profile.preferredRegion,
+        preferredStation: profile.preferredStation,
+        favoriteStations: [...new Set(profile.favoriteStations)].slice(0, 4),
+      };
+      if (cleanProfile.displayName.length < 2) {
+        throw new Error('Display name must be at least 2 characters.');
+      }
+
+      const path = `users/${user.uid}`;
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          ...cleanProfile,
+          updatedAt: serverTimestamp(),
+        });
+        setListenerProfile(cleanProfile);
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, path);
+        } catch {
+          throw new Error('Unable to save your profile. Check your connection and try again.');
+        }
+      }
+    },
+    [user]
+  );
+
   return (
     <FirebaseContext.Provider
       value={{
         user,
         authReady,
+        listenerProfile,
         cloudPresets,
         communityMixes,
         authBusy,
@@ -579,6 +673,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         likeCommunityMix,
         deleteCommunityMix,
         syncUserPreferences,
+        updateListenerProfile,
       }}
     >
       {children}
