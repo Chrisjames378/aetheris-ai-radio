@@ -33,6 +33,11 @@ import {
 } from '../src/audio/spatialConfig.ts';
 import { SwarmSuperintendent } from './swarmSuperintendent.ts';
 import {
+  AiTaskExecution,
+  createAiTaskExecution,
+  isAiExecutionLimitError,
+} from './aiExecution.ts';
+import {
   AiTask,
   coolDownModel,
   getAiModelTelemetry,
@@ -181,8 +186,22 @@ export function parseGeminiError(err: unknown): ParsedGeminiError {
   };
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 interface InteractionJsonResult {
@@ -190,6 +209,7 @@ interface InteractionJsonResult {
   thoughtTrace: string;
   interactionId?: string;
   thoughtsTokenCount?: number;
+  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
   modelUsed: string;
   thinkingLevelUsed: 'xhigh' | 'high' | 'medium' | 'low' | 'minimal';
 }
@@ -234,11 +254,53 @@ function extractInteractionOutput(interaction: {
   return { rawText, thoughtTrace, thoughtsTokenCount };
 }
 
+function interactionUsage(interaction: unknown) {
+  const usage = (interaction as { usage?: {
+    total_input_tokens?: number;
+    total_output_tokens?: number;
+    total_tokens?: number;
+  } })?.usage;
+  if (!usage) return undefined;
+  return {
+    inputTokens: usage.total_input_tokens,
+    outputTokens: usage.total_output_tokens,
+    totalTokens: usage.total_tokens,
+  };
+}
+
 async function createInteractionJsonWithFallback(
   ai: GoogleGenAI,
   input: string,
   config: {
     task?: AiTask;
+    stationId?: string;
+    execution?: AiTaskExecution;
+    preferredModel?: string;
+    systemInstruction?: string;
+    responseSchema: Record<string, unknown>;
+    previousInteractionId?: string;
+    thinkingLevel?: 'low' | 'medium' | 'high' | 'xhigh' | 'minimal';
+  }
+): Promise<InteractionJsonResult> {
+  const ownsExecution = !config.execution;
+  const execution = config.execution ?? createAiTaskExecution(config.task ?? 'composition', config.stationId ?? 'unknown');
+  try {
+    return await createInteractionJsonWithFallbackUsingExecution(ai, input, {
+      ...config,
+      execution,
+    });
+  } finally {
+    if (ownsExecution) execution.dispose();
+  }
+}
+
+async function createInteractionJsonWithFallbackUsingExecution(
+  ai: GoogleGenAI,
+  input: string,
+  config: {
+    task?: AiTask;
+    stationId?: string;
+    execution: AiTaskExecution;
     preferredModel?: string;
     systemInstruction?: string;
     responseSchema: Record<string, unknown>;
@@ -247,6 +309,7 @@ async function createInteractionJsonWithFallback(
   }
 ): Promise<InteractionJsonResult> {
   const task = config.task ?? 'composition';
+  const execution = config.execution;
   const route = getModelRoute(task);
   const requestedThinking = config.thinkingLevel ?? route.thinkingLevel;
   const modelCandidates = getModelCandidates(task, config.preferredModel);
@@ -258,18 +321,25 @@ async function createInteractionJsonWithFallback(
       model.includes('gemini-4-carbon') || model.includes('gemini-4-argon')
         ? 32768
         : 65536;
-    const invokeInteraction = (previousId?: string) =>
-      ai.interactions.create({
+    const invokeInteraction = (previousId?: string, thinking = modelThinking) =>
+      execution.runProviderCall(
+        task,
         model,
-        input,
-        ...(config.systemInstruction ? { system_instruction: config.systemInstruction } : {}),
-        ...(previousId ? { previous_interaction_id: previousId } : {}),
-        response_format: config.responseSchema,
-        generation_config: {
-          max_output_tokens: maxOutputTokens,
-          thinking_level: modelThinking as 'low' | 'medium' | 'high' | 'minimal',
-        },
-      });
+        maxOutputTokens,
+        ({ signal, maxOutputTokens: budgetedOutputTokens }) =>
+          ai.interactions.create({
+            model,
+            input,
+            ...(config.systemInstruction ? { system_instruction: config.systemInstruction } : {}),
+            ...(previousId ? { previous_interaction_id: previousId } : {}),
+            response_format: config.responseSchema,
+            generation_config: {
+              max_output_tokens: budgetedOutputTokens ?? maxOutputTokens,
+              thinking_level: thinking as 'low' | 'medium' | 'high' | 'minimal',
+            },
+          }, { signal, retries: { strategy: 'none' } }),
+        interactionUsage
+      );
 
     const telemetry = getAiModelTelemetry().models.find((entry) => entry.modelId === model);
     if (telemetry?.cooldownUntil) continue;
@@ -296,11 +366,13 @@ async function createInteractionJsonWithFallback(
         recordModelAttempt(model, task, 'success', Date.now() - startedAt);
         return {
           ...extractInteractionOutput(interaction as never),
+          usage: interactionUsage(interaction),
           interactionId: interaction.id,
           modelUsed: model,
           thinkingLevelUsed: modelThinking,
         };
       } catch (err) {
+        if (isAiExecutionLimitError(err)) throw err;
         lastError = err;
         recordModelAttempt(model, task, 'failure', Date.now() - startedAt, parseGeminiError(err).message);
         const parsed = parseGeminiError(err);
@@ -319,7 +391,7 @@ async function createInteractionJsonWithFallback(
         if (parsed.isTransientUnavailable) {
           coolDownModel(model, 90 * 1000, 'Temporary provider/model outage.');
           if (attempt === 0) {
-            await sleep(500);
+            await sleep(500, execution.signal);
             continue;
           }
           console.warn(`[AI router] ${task}: ${model} unavailable; trying next model.`);
@@ -340,24 +412,17 @@ async function createInteractionJsonWithFallback(
         ) {
           const retryStartedAt = Date.now();
           try {
-            const retry = await ai.interactions.create({
-              model,
-              input,
-              ...(config.systemInstruction ? { system_instruction: config.systemInstruction } : {}),
-              response_format: config.responseSchema,
-              generation_config: {
-                max_output_tokens: maxOutputTokens,
-                thinking_level: 'high',
-              },
-            });
+            const retry = await invokeInteraction(undefined, 'high');
             recordModelAttempt(model, task, 'success', Date.now() - retryStartedAt);
             return {
               ...extractInteractionOutput(retry as never),
+              usage: interactionUsage(retry),
               interactionId: retry.id,
               modelUsed: model,
               thinkingLevelUsed: 'high',
             };
           } catch (retryError) {
+            if (isAiExecutionLimitError(retryError)) throw retryError;
             lastError = retryError;
             const retryParsed = parseGeminiError(retryError);
             recordModelAttempt(model, task, 'failure', Date.now() - retryStartedAt, retryParsed.message);
@@ -573,7 +638,8 @@ async function retrieveSemanticMemoryMatches(
   recentStationLogs: EvolutionLogEntry[],
   listenerPrompt?: string,
   adaptiveBias?: string,
-  reactionSummary?: string
+  reactionSummary?: string,
+  execution?: AiTaskExecution
 ): Promise<{ contextSummary: string; matchedLabels: string[] }> {
   const candidates: { key: string; label: string; text: string }[] = [];
 
@@ -616,10 +682,18 @@ async function retrieveSemanticMemoryMatches(
     });
 
     const contentsToEmbed = [queryText, ...missingTexts.map((m) => m.text)];
-    const embedRes = await ai.models.embedContent({
-      model: 'gemini-embedding-2',
-      contents: contentsToEmbed,
-    });
+    const activeExecution = execution ?? createAiTaskExecution('composition', station.id);
+    const embedRes = await activeExecution.runProviderCall(
+      'embedding',
+      'gemini-embedding-2',
+      null,
+      ({ signal }) => ai.models.embedContent({
+        model: 'gemini-embedding-2',
+        contents: contentsToEmbed,
+        config: { abortSignal: signal },
+      }),
+      () => ({ inputCharacters: contentsToEmbed.reduce((sum, text) => sum + text.length, 0) })
+    );
 
     const vectors = embedRes.embeddings ?? [];
     const queryVec = vectors[0]?.values;
@@ -659,6 +733,7 @@ async function retrieveSemanticMemoryMatches(
       matchedLabels: scored.map((s) => s.label),
     };
   } catch (err) {
+    if (isAiExecutionLimitError(err)) throw err;
     console.warn('Semantic memory embedding skipped:', parseGeminiError(err).message);
     return { contextSummary: 'None yet', matchedLabels: [] };
   }
@@ -668,7 +743,8 @@ async function evaluatePatchWithDecisionsApi(
   ai: GoogleGenAI,
   station: StationState,
   patch: SynthPatch,
-  spec: { bpmRange: [number, number]; swingRange: [number, number]; aesthetic: string }
+  spec: { bpmRange: [number, number]; swingRange: [number, number]; aesthetic: string },
+  execution?: AiTaskExecution
 ): Promise<DecisionEvaluationInsights | undefined> {
   const activeLfoRoutes = patch.lfoMatrix
     ? Object.entries(patch.lfoMatrix)
@@ -746,6 +822,8 @@ ${JSON.stringify(payload)}`;
     const requests = [
       createInteractionJsonWithFallback(ai, prompt, {
         task: 'evaluation',
+        stationId: station.id,
+        execution,
         thinkingLevel: 'medium',
         responseSchema,
       }),
@@ -757,6 +835,8 @@ ${JSON.stringify(payload)}`;
       requests.push(
         createInteractionJsonWithFallback(ai, prompt, {
           task: 'evaluation',
+          stationId: station.id,
+          execution,
           preferredModel: secondModel,
           thinkingLevel: 'medium',
           responseSchema,
@@ -765,6 +845,11 @@ ${JSON.stringify(payload)}`;
     }
 
     const settled = await Promise.allSettled(requests);
+    const executionLimit = settled.find(
+      (entry): entry is PromiseRejectedResult =>
+        entry.status === 'rejected' && isAiExecutionLimitError(entry.reason)
+    );
+    if (executionLimit?.status === 'rejected') throw executionLimit.reason;
     const successful = settled
       .filter((entry): entry is PromiseFulfilledResult<InteractionJsonResult> => entry.status === 'fulfilled')
       .map((entry) => entry.value)
@@ -852,6 +937,7 @@ ${JSON.stringify(payload)}`;
       confidence: calibratedConfidence,
     };
   } catch (err) {
+    if (isAiExecutionLimitError(err)) throw err;
     console.warn('Model-based patch evaluation skipped:', parseGeminiError(err).message);
     return undefined;
   }
@@ -875,7 +961,7 @@ function resolveStationSpec(station: StationState): StationGenreSpec {
   };
 }
 
-export async function runSuperintendentCycle(
+async function runSuperintendentCycleWithExecution(
   station: StationState,
   taskForce: HybridModel[],
   allModels: HybridModel[],
@@ -883,9 +969,10 @@ export async function runSuperintendentCycle(
   totalCyclesCompleted: number,
   stationMemory: StationMemory,
   recentStationLogs: EvolutionLogEntry[],
-  listenerPrompt?: string,
-  consensusThreshold = 0.78,
-  reactionSummary?: string
+  listenerPrompt: string | undefined,
+  consensusThreshold: number,
+  reactionSummary: string | undefined,
+  execution: AiTaskExecution
 ): Promise<SuperintendentCycleResult> {
   const { ai } = getGeminiClients();
   const spec = resolveStationSpec(station);
@@ -904,7 +991,8 @@ export async function runSuperintendentCycle(
     recentStationLogs,
     listenerPrompt,
     adaptivePolicyBias,
-    reactionSummary
+    reactionSummary,
+    execution
   );
 
   const taskForceSummary = taskForce
@@ -986,6 +1074,8 @@ Generate a complete collaborative multi-cluster track production where all 6 spe
     userPrompt,
     {
       task: 'composition',
+      stationId: station.id,
+      execution,
       systemInstruction,
       previousInteractionId,
       thinkingLevel: 'high',
@@ -1426,7 +1516,8 @@ Generate a complete collaborative multi-cluster track production where all 6 spe
     ai,
     station,
     finalPatch,
-    spec
+    spec,
+    execution
   );
 
   let consensusEval = swarm.evaluateClusterConsensus({
@@ -1492,6 +1583,8 @@ Resolve cluster dissent by refining mix balance, filter headroom, wavetable harm
         refinePrompt,
         {
           task: 'refinement',
+          stationId: station.id,
+          execution,
           previousInteractionId: activeInteractionId,
           thinkingLevel: 'high',
           responseSchema: {
@@ -1648,7 +1741,7 @@ Resolve cluster dissent by refining mix balance, filter headroom, wavetable harm
         synergyBoost: 0.11,
       });
 
-      const reEval = await evaluatePatchWithDecisionsApi(ai, station, finalPatch, spec);
+      const reEval = await evaluatePatchWithDecisionsApi(ai, station, finalPatch, spec, execution);
       if (reEval) {
         decisionEvaluation = reEval;
       }
@@ -1668,6 +1761,7 @@ Resolve cluster dissent by refining mix balance, filter headroom, wavetable harm
       multiPassRefined = true;
       refinementDeltaSummary = `Cutoff ${prevCutoff}->${refinedCutoff}Hz · WT ${prevWt}->${Math.round(refinedWt * 100)}% · Drive ${prevDrive}->${Math.round(refinedDrive * 100)}% · Quorum ${Math.round((draftConsensusScore ?? 0.72) * 100)}->${Math.round(consensusEval.consensusScore * 100)}%`;
     } catch (refineErr) {
+      if (isAiExecutionLimitError(refineErr)) throw refineErr;
       console.warn(
         `Swarm consensus refinement skipped on ${station.id}:`,
         parseGeminiError(refineErr).message
@@ -1814,6 +1908,30 @@ Resolve cluster dissent by refining mix balance, filter headroom, wavetable harm
     reasoningInsights,
     consensusTelemetry,
   };
+}
+
+export async function runSuperintendentCycle(
+  station: StationState,
+  taskForce: HybridModel[],
+  allModels: HybridModel[],
+  swarm: SwarmSuperintendent,
+  totalCyclesCompleted: number,
+  stationMemory: StationMemory,
+  recentStationLogs: EvolutionLogEntry[],
+  listenerPrompt?: string,
+  consensusThreshold = 0.78,
+  reactionSummary?: string
+): Promise<SuperintendentCycleResult> {
+  const execution = createAiTaskExecution('composition', station.id);
+  try {
+    return await runSuperintendentCycleWithExecution(
+      station, taskForce, allModels, swarm, totalCyclesCompleted,
+      stationMemory, recentStationLogs, listenerPrompt, consensusThreshold,
+      reactionSummary, execution
+    );
+  } finally {
+    execution.dispose();
+  }
 }
 
 export async function generateHostDialogueOnly(

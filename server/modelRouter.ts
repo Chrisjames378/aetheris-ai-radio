@@ -1,3 +1,5 @@
+import { getAiExecutionTelemetry } from './aiExecution.ts';
+
 export type AiTask =
   | 'composition'
   | 'refinement'
@@ -231,6 +233,7 @@ export function getAiModelTelemetry() {
       policy: 'Parallel independent patch critique; a single healthy result is accepted when the second model is unavailable.',
     },
     tasks,
+    execution: getAiExecutionTelemetry(),
     models,
   };
 }

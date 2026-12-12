@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "testAI": "tsx --test server/modelRouter.test.ts server/rateLimit.test.ts"
+    "testAI": "tsx --test server/modelRouter.test.ts server/rateLimit.test.ts server/aiExecution.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
