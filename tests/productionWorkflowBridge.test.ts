@@ -20,6 +20,7 @@ testCase('persists and restores linked workflow and track identifiers', () => {
   const attached = attachTrackToProduction(link,'master-1');
   saveProductionLink(attached,storage);
   assert.deepEqual(loadProductionLink('project-2',storage),attached);
+  assert.deepEqual(loadProductionLink('project-2',storage)?.evidence,{});
 });
 
 testCase('deduplicates track references and rejects invalid IDs', () => {
