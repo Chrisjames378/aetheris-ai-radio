@@ -1,18 +1,22 @@
-FROM node:22-bookworm-slim AS build
+FROM oven/bun:1 AS app
 WORKDIR /app
 
-# FFmpeg is required by the MP3 and Ogg/Opus live encoders.
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg   && rm -rf /var/lib/apt/lists/*
+# FFmpeg powers the continuous MP3 and Ogg/Opus encoders.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+  && rm -rf /var/lib/apt/lists/*
 
-COPY package.json ./
-COPY bun.lock ./
-RUN npm install --no-audit --no-fund
+# Install exactly the dependencies recorded by bun.lock.
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
 
 COPY . .
-RUN npm run build
+
+# Build the Vite frontend assets served by the Express process.
+RUN bun run build
 
 ENV NODE_ENV=production
 ENV PORT=3000
 EXPOSE 3000
 
-CMD ["npm", "run", "start"]
+# Bun executes the TypeScript Express server directly; no tsx runtime shim.
+CMD ["bun", "run", "server.ts"]
