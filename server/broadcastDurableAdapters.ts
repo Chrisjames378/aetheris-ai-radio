@@ -155,9 +155,25 @@ export class FileBroadcastAssetStore implements BroadcastAssetStore {
     let asset: BroadcastMasterAsset;
     try { asset = JSON.parse(await readFile(manifestPath, 'utf8')) as BroadcastMasterAsset; }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+    const expectedMime: Record<string, string[]> = {
+      wav: ['audio/wav', 'audio/x-wav'], mp3: ['audio/mpeg', 'audio/mp3'],
+      ogg: ['audio/ogg', 'application/ogg'],
+    };
     if (asset.assetId !== assetId || asset.ownerId !== ownerId || asset.stationId !== stationId ||
-        !['wav', 'mp3', 'ogg'].includes(asset.format) || !Number.isSafeInteger(asset.byteLength) ||
-        asset.byteLength < 1 || asset.byteLength > 25 * 1024 * 1024) {
+        !['wav', 'mp3', 'ogg'].includes(asset.format) ||
+        !Number.isSafeInteger(asset.byteLength) || asset.byteLength < 1 || asset.byteLength > 25 * 1024 * 1024 ||
+        !Number.isFinite(asset.durationSeconds) || asset.durationSeconds <= 0 || asset.durationSeconds > 300 ||
+        typeof asset.trackId !== 'string' || asset.trackId.trim().length < 2 || asset.trackId.length > 128 ||
+        typeof asset.title !== 'string' || !asset.title.trim() || asset.title.length > 160 ||
+        typeof asset.genre !== 'string' || !asset.genre.trim() || asset.genre.length > 64 ||
+        typeof asset.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(asset.sha256) ||
+        typeof asset.idempotencyKey !== 'string' || asset.idempotencyKey.length < 2 || asset.idempotencyKey.length > 256 ||
+        !expectedMime[asset.format]?.includes(asset.mimeType) ||
+        !asset.rights || asset.rights.confirmedBy !== ownerId ||
+        !['approved', 'on_air'].includes(asset.rights.status) ||
+        !['broadcast', 'commercial'].includes(asset.rights.usagePermission) ||
+        typeof asset.rights.confirmedAt !== 'string' || !Number.isFinite(Date.parse(asset.rights.confirmedAt)) ||
+        typeof asset.ingestedAt !== 'string' || !Number.isFinite(Date.parse(asset.ingestedAt))) {
       throw new Error('Stored broadcast manifest failed validation.');
     }
     const audioPath = path.resolve(dir, `${assetId}.${asset.format}`);
