@@ -769,6 +769,10 @@ class StationStreamChannel {
   private lastComposedAt = Date.now();
   private lastRmsDb = -60;
   private lastPeakDb = -60;
+  private droppedWavBlocks = 0;
+  private droppedMp3Chunks = 0;
+  private droppedOggChunks = 0;
+  private skippedEncoderInputBlocks = 0;
 
   private wavClients = new Set<HttpWavClient>();
   private mp3Clients = new Set<HttpEncodedClient>();
@@ -898,6 +902,8 @@ class StationStreamChannel {
       }
       if (client.res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
         client.res.write(pcm);
+      } else {
+        this.droppedWavBlocks += 1;
       }
     }
 
@@ -905,6 +911,8 @@ class StationStreamChannel {
     if (this.mp3Encoder && !this.mp3Encoder.killed && this.mp3Encoder.stdin.writable) {
       if (this.mp3Encoder.stdin.writableLength < MAX_CLIENT_QUEUE_BYTES) {
         this.mp3Encoder.stdin.write(pcm);
+      } else {
+        this.skippedEncoderInputBlocks += 1;
       }
     }
 
@@ -921,6 +929,8 @@ class StationStreamChannel {
       }
       if (oggClient.proc.stdin.writableLength < MAX_CLIENT_QUEUE_BYTES) {
         oggClient.proc.stdin.write(pcm);
+      } else {
+        this.skippedEncoderInputBlocks += 1;
       }
     }
   }
@@ -993,6 +1003,8 @@ class StationStreamChannel {
         }
         if (client.res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
           client.res.write(chunk);
+        } else {
+          this.droppedMp3Chunks += 1;
         }
       }
     });
@@ -1105,8 +1117,12 @@ class StationStreamChannel {
       }
 
       proc.stdout.on('data', (chunk: Buffer) => {
-        if (!oggClient.closed && !res.destroyed && res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
-          res.write(chunk);
+        if (!oggClient.closed && !res.destroyed) {
+          if (res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
+            res.write(chunk);
+          } else {
+            this.droppedOggChunks += 1;
+          }
         }
       });
 
@@ -1204,6 +1220,15 @@ class StationStreamChannel {
 
   public getHttpListenerCount(): number {
     return this.wavClients.size + this.mp3Clients.size + this.oggClients.size;
+  }
+
+  public getDeliveryHealth() {
+    return {
+      droppedWavBlocks: this.droppedWavBlocks,
+      droppedMp3Chunks: this.droppedMp3Chunks,
+      droppedOggChunks: this.droppedOggChunks,
+      skippedEncoderInputBlocks: this.skippedEncoderInputBlocks,
+    };
   }
 
   public getTelemetry(): StationStreamTelemetry {
@@ -1364,6 +1389,7 @@ export class AudioStreamPipeline {
           oggEncoderActive: station.oggEncoderActive,
           rmsDb: station.rmsDb,
           peakDb: station.peakDb,
+          delivery: this.channels.get(stationId)?.getDeliveryHealth() ?? null,
         };
       }),
     };
