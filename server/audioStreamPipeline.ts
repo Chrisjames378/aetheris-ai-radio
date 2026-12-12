@@ -1106,7 +1106,7 @@ class StationStreamChannel {
     }
     if (this.mp3Encoder && !this.mp3Encoder.killed) return;
 
-    const proc = spawn(
+    const proc = this.spawnEncoder(
       'ffmpeg',
       [
         '-hide_banner',
