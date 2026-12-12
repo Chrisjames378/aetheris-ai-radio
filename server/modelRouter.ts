@@ -130,13 +130,18 @@ export function getModelCandidates(task: AiTask, preferredModel?: string): strin
     // distort composition/evaluation choices, and tiny samples must not reorder routes.
     const aTask = aStats?.taskStats[task];
     const bTask = bStats?.taskStats[task];
-    if (aTask && bTask && aTask.attempts >= 3 && bTask.attempts >= 3) {
-      const aSuccessRate = aTask.successes / aTask.attempts;
-      const bSuccessRate = bTask.successes / bTask.attempts;
+    const aHasReliableHistory = (aTask?.attempts ?? 0) >= 3;
+    const bHasReliableHistory = (bTask?.attempts ?? 0) >= 3;
+    if (aHasReliableHistory !== bHasReliableHistory) {
+      return aHasReliableHistory ? -1 : 1;
+    }
+    if (aHasReliableHistory && bHasReliableHistory) {
+      const aSuccessRate = aTask!.successes / aTask!.attempts;
+      const bSuccessRate = bTask!.successes / bTask!.attempts;
       if (aSuccessRate !== bSuccessRate) return bSuccessRate - aSuccessRate;
 
-      const aLatency = aTask.totalLatencyMs / aTask.attempts;
-      const bLatency = bTask.totalLatencyMs / bTask.attempts;
+      const aLatency = aTask!.totalLatencyMs / aTask!.attempts;
+      const bLatency = bTask!.totalLatencyMs / bTask!.attempts;
       if (aLatency !== bLatency) return aLatency - bLatency;
     }
 
