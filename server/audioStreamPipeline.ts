@@ -773,6 +773,11 @@ class StationStreamChannel {
   private voiceQueue: Float32Array[] = [];
   private voiceCursor = 0;
   private musicDuckGain = 1.0;
+  private musicQueue: Buffer[] = [];
+  private musicCursorBytes = 0;
+  private musicQueueBytes = 0;
+  private musicGain = 0;
+  private static readonly MAX_MUSIC_QUEUE_BYTES = STREAM_SAMPLE_RATE * STREAM_CHANNELS * 2 * 300;
 
   private ringChunks: Buffer[] = [];
   private ringBytes = 0;
@@ -838,6 +843,14 @@ class StationStreamChannel {
     this.lastComposedAt = Date.now();
   }
 
+  public enqueueMusicPcm(pcm: Buffer): boolean {
+    if (!Buffer.isBuffer(pcm) || pcm.length < 4 || pcm.length % 4 !== 0) return false;
+    if (this.musicQueueBytes + pcm.length > StationStreamChannel.MAX_MUSIC_QUEUE_BYTES) return false;
+    this.musicQueue.push(pcm);
+    this.musicQueueBytes += pcm.length;
+    return true;
+  }
+
   public enqueueHostVoice(audioBase64: string, audioMimeType: string) {
     const decoded = decodeBase64AudioTo44kStereo(audioBase64, audioMimeType);
     if (!decoded || decoded.length === 0) return;
@@ -894,11 +907,29 @@ class StationStreamChannel {
         }
       }
 
+      let trackL = 0;
+      let trackR = 0;
+      const musicHead = this.musicQueue[0];
+      if (musicHead) {
+        if (this.musicCursorBytes + 4 <= musicHead.length) {
+          trackL = musicHead.readInt16LE(this.musicCursorBytes) / 32768;
+          trackR = musicHead.readInt16LE(this.musicCursorBytes + 2) / 32768;
+          this.musicCursorBytes += 4;
+        } else {
+          this.musicQueue.shift();
+          this.musicQueueBytes -= musicHead.length;
+          this.musicCursorBytes = 0;
+        }
+      }
+      const hasMusic = this.musicQueue.length > 0;
+      const targetMusicGain = hasMusic || (musicHead && this.musicCursorBytes > 0) ? 0.92 : 0;
+      this.musicGain += (targetMusicGain - this.musicGain) * (targetMusicGain > this.musicGain ? 0.002 : 0.0008);
+
       const targetDuck = hasVoice ? 0.32 : 1.0;
       this.musicDuckGain += (targetDuck - this.musicDuckGain) * 0.0025;
-
-      const mixL = Math.tanh((bufA_L[i] * this.musicDuckGain + voiceL * 0.92) * 0.85);
-      const mixR = Math.tanh((bufA_R[i] * this.musicDuckGain + voiceR * 0.92) * 0.85);
+      const synthGain = this.musicGain > 0.02 ? 0.22 : 1.0;
+      const mixL = Math.tanh((bufA_L[i] * synthGain * this.musicDuckGain + trackL * this.musicGain + voiceL * 0.92) * 0.85);
+      const mixR = Math.tanh((bufA_R[i] * synthGain * this.musicDuckGain + trackR * this.musicGain + voiceR * 0.92) * 0.85);
 
       const sL = Math.max(-32767, Math.min(32767, Math.round(mixL * 32767)));
       const sR = Math.max(-32767, Math.min(32767, Math.round(mixR * 32767)));
@@ -1431,6 +1462,12 @@ export class AudioStreamPipeline {
         this.channels.set(stationId, new StationStreamChannel(stationId, patch));
       }
     }
+  }
+
+  /** Queue already-decoded 44.1kHz stereo signed-16 PCM for the station music mixer. */
+  public enqueueMusicPcm(stationId: StationGenre, pcm: Buffer): boolean {
+    const channel = this.channels.get(stationId);
+    return channel ? channel.enqueueMusicPcm(pcm) : false;
   }
 
   public hasChannel(stationId: StationGenre): boolean {
