@@ -265,3 +265,13 @@ export function shouldHandleEncoderFailure(
 ): boolean {
   return isCurrent && !alreadyHandled && !isClosed;
 }
+
+
+/** Treat the renderer's -60 dB telemetry floor as silence, not healthy audio. */
+export function isStationAudioSilent(rmsDb: number, silenceFloorDb = -59.9): boolean {
+  if (!Number.isFinite(rmsDb) || !Number.isFinite(silenceFloorDb)
+    || rmsDb < -120 || rmsDb > 0 || silenceFloorDb < -120 || silenceFloorDb > 0) {
+    throw new Error('Invalid station audio level or silence floor.');
+  }
+  return rmsDb <= silenceFloorDb;
+}
