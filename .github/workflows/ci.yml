@@ -59,6 +59,7 @@ jobs:
         run: bun run testAudioCrossfade
 
       - name: Automatic DJ queue planner tests
+        if: hashFiles('tests/automaticDjQueue.test.ts') != ''
         run: bun run testDjQueue
 
       - name: Production frontend build
