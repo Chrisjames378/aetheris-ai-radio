@@ -2062,6 +2062,8 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
   // while preventing a single client from exhausting the shared Gemini budget.
   const aiGenerationLimiter = createIpRateLimiter(6, 60_000, 'AI generation limit reached. Please wait one minute before trying again.');
   const chatLimiter = createIpRateLimiter(18, 60_000, 'Chat limit reached. Please wait before sending another message.');
+  const writeLimiter = createIpRateLimiter(60, 60_000, 'Write limit reached. Please wait before changing radio state.');
+  const voteLimiter = createIpRateLimiter(120, 60_000, 'Voting limit reached. Please wait before voting again.');
 
   const server = withWebSocket ? http.createServer(app) : null;
   const wss = withWebSocket
@@ -2295,7 +2297,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     res.json({ ok: true });
   });
 
-  app.post('/api/stations/:stationId/patch', (req, res) => {
+  app.post('/api/stations/:stationId/patch', writeLimiter, (req, res) => {
     const stationId = req.params.stationId as StationGenre;
     if (!engine.hasStation(stationId)) {
       res.status(400).json({ error: 'Invalid station ID' });
@@ -2305,7 +2307,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     res.json({ ok: true, patch: engine.stations[stationId].currentPatch });
   });
 
-  app.post('/api/stations/:stationId/vote', (req, res) => {
+  app.post('/api/stations/:stationId/vote', voteLimiter, (req, res) => {
     const stationId = req.params.stationId as StationGenre;
     if (!engine.hasStation(stationId)) {
       res.status(400).json({ error: 'Invalid station ID' });
@@ -2332,7 +2334,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     });
   });
 
-  app.post('/api/dj/config', (req, res) => {
+  app.post('/api/dj/config', writeLimiter, (req, res) => {
     engine.setAutoDjConfig(req.body || {});
     res.json({
       ok: true,
@@ -2341,7 +2343,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     });
   });
 
-  app.post('/api/dj/queue', (req, res) => {
+  app.post('/api/dj/queue', writeLimiter, (req, res) => {
     const rawStation = String(req.body?.stationId || 'witchhouse') as StationGenre;
     const stationId: StationGenre = engine.hasStation(rawStation)
       ? rawStation
@@ -2354,7 +2356,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     res.json({ ok: true, item, djQueue: engine.djQueue });
   });
 
-  app.delete('/api/dj/queue/:id', (req, res) => {
+  app.delete('/api/dj/queue/:id', writeLimiter, (req, res) => {
     const removed = engine.removeDjQueueItem(String(req.params.id || ''));
     res.json({ ok: removed, djQueue: engine.djQueue });
   });
