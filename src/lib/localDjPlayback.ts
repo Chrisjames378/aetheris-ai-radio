@@ -86,6 +86,8 @@ export class LocalDjPlaybackEngine {
   private gains: GainNode[] = [];
   private masterGain: GainNode | null = null;
   private outputGain: GainNode | null = null;
+  private contextStateHandler: (() => void) | null = null;
+  private intentionalPause = false;
   private masterVolume = 0.8;
   private timer: ReturnType<typeof setInterval> | null = null;
   private baseTime = 0;
@@ -175,6 +177,14 @@ export class LocalDjPlaybackEngine {
       });
       this.baseTime = baseTime;
       this.emit({ status: 'playing', durationSeconds: endTime, message: 'Local DJ session playing. Audio remains on this device.' });
+      this.intentionalPause = false;
+      this.contextStateHandler = () => {
+        if (this.context !== context || context.state !== 'suspended' || this.intentionalPause || this.snapshot.status !== 'playing') return;
+        this.updatePosition(this.baseTime);
+        this.clearTimer();
+        this.emit({ status: 'paused', message: 'Playback was suspended by the browser or device. Tap Resume when audio is available.' });
+      };
+      context.addEventListener('statechange', this.contextStateHandler);
       this.timer = setInterval(() => this.updatePosition(baseTime), 250);
       this.sources[this.sources.length - 1]?.addEventListener('ended', () => {
         if (this.snapshot.status === 'playing') {
@@ -209,8 +219,9 @@ export class LocalDjPlaybackEngine {
 
   async pause(): Promise<void> {
     if (!this.context || this.snapshot.status !== 'playing') return;
-    await this.context.suspend();
+    this.intentionalPause = true;
     this.updatePosition(this.baseTime);
+    await this.context.suspend();
     this.clearTimer();
     this.emit({ status: 'paused', message: 'Playback paused.' });
   }
@@ -218,6 +229,7 @@ export class LocalDjPlaybackEngine {
   async resume(): Promise<void> {
     if (!this.context || this.snapshot.status !== 'paused') return;
     await this.context.resume();
+    this.intentionalPause = false;
     this.emit({ status: 'playing', message: 'Playback resumed.' });
     this.timer = setInterval(() => this.updatePosition(this.baseTime), 250);
   }
@@ -240,6 +252,9 @@ export class LocalDjPlaybackEngine {
     this.schedule = [];
     this.tracks = [];
     const context = this.context;
+    if (context && this.contextStateHandler) context.removeEventListener('statechange', this.contextStateHandler);
+    this.contextStateHandler = null;
+    this.intentionalPause = false;
     this.context = null;
     if (context && context.state !== 'closed') await context.close().catch(() => undefined);
     if (this.snapshot.status !== 'idle') this.emit({ status: 'idle', currentTrackId: null, currentTrackTitle: null, positionSeconds: 0, durationSeconds: 0, trackIndex: 0, trackCount: 0, message: 'Playback stopped.' });
