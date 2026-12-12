@@ -843,6 +843,12 @@ class StationStreamChannel {
     this.lastComposedAt = Date.now();
   }
 
+  public clearMusicQueue(): void {
+    this.musicQueue = [];
+    this.musicCursorBytes = 0;
+    this.musicQueueBytes = 0;
+  }
+
   public isMusicQueueIdle(): boolean {
     return this.musicQueue.length === 0 && this.musicCursorBytes === 0 && this.musicGain < 0.01;
   }
@@ -1466,6 +1472,10 @@ export class AudioStreamPipeline {
         this.channels.set(stationId, new StationStreamChannel(stationId, patch));
       }
     }
+  }
+
+  public clearMusicQueue(stationId: StationGenre): void {
+    this.channels.get(stationId)?.clearMusicQueue();
   }
 
   public isMusicQueueIdle(stationId: StationGenre): boolean {
