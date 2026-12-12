@@ -160,3 +160,23 @@ test('broadcast queue idempotency key is stable for retries and changes with con
   assert.notEqual(first.idempotencyKey, changed.idempotencyKey);
   assert.equal(changedHarness.idempotencyKeys[0], changed.idempotencyKey);
 });
+
+
+test('default storage asset ID is stable across identical ingest retries', async () => {
+  const firstHarness = dependencies();
+  const { createId: _firstId, ...firstDeps } = firstHarness.deps;
+  const first = await ingestBroadcastMaster(input(), firstDeps);
+
+  const retryHarness = dependencies();
+  const { createId: _retryId, ...retryDeps } = retryHarness.deps;
+  const retry = await ingestBroadcastMaster(input(), retryDeps);
+  assert.equal(first.assetId, retry.assetId);
+  assert.equal(first.idempotencyKey, retry.idempotencyKey);
+
+  const changedBytes = wavBytes();
+  changedBytes[4] = 0x7f;
+  const changedHarness = dependencies();
+  const { createId: _changedId, ...changedDeps } = changedHarness.deps;
+  const changed = await ingestBroadcastMaster(input({ bytes: changedBytes }), changedDeps);
+  assert.notEqual(first.assetId, changed.assetId);
+});
