@@ -1367,6 +1367,12 @@ export class AudioStreamPipeline {
   private schedulerMissedTickCount = 0;
   private schedulerLastTickAt = 0;
   private schedulerMaxLagMs = 0;
+  private stationTickHealth = new Map<StationGenre, {
+    totalFailures: number;
+    consecutiveFailures: number;
+    lastFailureAt: number | null;
+    lastError: string | null;
+  }>();
 
   private readonly scratchAL = new Float32Array(BLOCK_FRAMES);
   private readonly scratchAR = new Float32Array(BLOCK_FRAMES);
@@ -1419,13 +1425,38 @@ export class AudioStreamPipeline {
       if (tickLagMs > BLOCK_MS) this.schedulerMissedTickCount += 1;
       this.schedulerTickCount += 1;
       this.schedulerLastTickAt = now;
-      for (const channel of this.channels.values()) {
-        channel.tickBlock(
-          this.scratchAL,
-          this.scratchAR,
-          this.scratchBL,
-          this.scratchBR
-        );
+      for (const [stationId, channel] of this.channels.entries()) {
+        try {
+          channel.tickBlock(
+            this.scratchAL,
+            this.scratchAR,
+            this.scratchBL,
+            this.scratchBR
+          );
+          const health = this.stationTickHealth.get(stationId);
+          if (health && health.consecutiveFailures > 0) {
+            health.consecutiveFailures = 0;
+            health.lastError = null;
+          }
+        } catch (error) {
+          const previous = this.stationTickHealth.get(stationId) ?? {
+            totalFailures: 0,
+            consecutiveFailures: 0,
+            lastFailureAt: null,
+            lastError: null,
+          };
+          previous.totalFailures += 1;
+          previous.consecutiveFailures += 1;
+          previous.lastFailureAt = now;
+          previous.lastError = (error instanceof Error ? error.message : 'Unknown station render failure').slice(0, 200);
+          this.stationTickHealth.set(stationId, previous);
+          console.error(`[Stream ${stationId}] station render tick failed (${previous.consecutiveFailures} consecutive): ${previous.lastError}`);
+          // A single station fault must not abort the shared scheduler or starve other stations.
+          this.scratchAL.fill(0);
+          this.scratchAR.fill(0);
+          this.scratchBL.fill(0);
+          this.scratchBR.fill(0);
+        }
       }
       this.nextTickMs += BLOCK_MS;
       ticksDue += 1;
@@ -1493,6 +1524,12 @@ export class AudioStreamPipeline {
           rmsDb: station.rmsDb,
           peakDb: station.peakDb,
           delivery: this.channels.get(stationId)?.getDeliveryHealth() ?? null,
+          renderHealth: this.stationTickHealth.get(stationId) ?? {
+            totalFailures: 0,
+            consecutiveFailures: 0,
+            lastFailureAt: null,
+            lastError: null,
+          },
         };
       }),
     };
