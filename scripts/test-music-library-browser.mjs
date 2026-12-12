@@ -16,6 +16,7 @@ const backupBundlePath = path.join(tempDir, 'musicLibraryBackup.test.js');
 const zipBundlePath = path.join(tempDir, 'fflate.test.js');
 const htmlPath = path.join(projectRoot, 'tests/music-library-browser.html');
 const profileDir = path.join(tempDir, 'chromium-profile');
+const integrationProfileDir = path.join(tempDir, 'chromium-integration-profile');
 let server;
 
 async function launchBrowser(url, selectedProfileDir = profileDir) {
@@ -155,7 +156,8 @@ try {
   await runBrowser(`${baseUrl}?phase=write`);
   await runBrowser(`${baseUrl}?phase=reload`);
   await runBrowser(`${baseUrl}?phase=backup`);
-  console.log('IndexedDB persistence and validated backup/restore tests passed across separate Chromium processes.');
+  await runBrowser(`${baseUrl}?phase=integration`, { profileDir: integrationProfileDir });
+  console.log('IndexedDB persistence, backup/restore, and synthetic Creator workflow tests passed across separate Chromium processes.');
 } finally {
   if (server) await new Promise((resolve) => server.close(resolve));
   await rm(tempDir, { recursive: true, force: true });
