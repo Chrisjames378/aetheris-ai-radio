@@ -9,6 +9,7 @@ export interface BroadcastPlaybackWorkerDependencies {
   pipeline: {
     enqueueMusicPcm(stationId: StationGenre, pcm: Buffer): boolean;
     isMusicQueueIdle(stationId: StationGenre): boolean;
+    clearMusicQueue(stationId: StationGenre): void;
   };
   decode?: (bytes: Uint8Array, format: BroadcastMasterAsset['format'], options?: AudioDecodeOptions) => Promise<Buffer>;
   wait?: (ms: number) => Promise<void>;
@@ -48,6 +49,7 @@ export class BroadcastPlaybackWorker {
   async runOnce(stationId: StationGenre): Promise<BroadcastPlaybackResult> {
     const claimed = await this.deps.queue.claimNext(stationId, 8 * 60_000, 3);
     if (!claimed) return { status: 'idle' };
+    let audioQueued = false;
     try {
       const stored = await this.deps.store.getAsset(claimed.ownerId, stationId, claimed.assetId);
       if (!stored) throw new Error('Queued broadcast asset is missing.');
@@ -62,6 +64,7 @@ export class BroadcastPlaybackWorker {
       if (!this.deps.pipeline.enqueueMusicPcm(stationId, pcm)) {
         throw new Error('Station music queue is full or rejected decoded PCM.');
       }
+      audioQueued = true;
       const deadline = this.now() + this.playbackTimeoutMs;
       while (!this.deps.pipeline.isMusicQueueIdle(stationId)) {
         if (this.now() >= deadline) throw new Error('Station playback did not drain before its safety deadline.');
@@ -71,6 +74,7 @@ export class BroadcastPlaybackWorker {
       return { status: 'played', queueId: claimed.queueId, assetId: claimed.assetId, decodedBytes: pcm.byteLength };
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Unknown playback failure';
+      if (audioQueued) this.deps.pipeline.clearMusicQueue(stationId);
       await this.deps.queue.fail(stationId, claimed.queueId, 3);
       return { status: 'failed', queueId: claimed.queueId, assetId: claimed.assetId, reason };
     }
