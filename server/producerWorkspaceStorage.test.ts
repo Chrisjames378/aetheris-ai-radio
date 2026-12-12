@@ -16,6 +16,7 @@ class MemoryStorage implements StorageLike {
 
 function sampleDraft() {
   return {
+    brief: { title: 'Night Drive', genre: 'Electronic', mood: 'Atmospheric', bpm: '122', key: 'A minor', duration: '180', vocalMode: 'instrumental' as const, creativeDirection: 'Warm pads and crisp drums' },
     project: createProducerProject({
       id: 'producer-test-1',
       brief: { title: 'Night Drive', genre: 'Electronic', mood: 'Atmospheric', targetBpm: 122, targetKey: 'A minor', durationSeconds: 180, vocalMode: 'instrumental', creativeDirection: 'Warm pads and crisp drums' },
