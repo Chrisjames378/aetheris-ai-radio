@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Aetheris local music-library browser test</title></head>
+  <body>
+    <pre id="result">RUNNING</pre>
+    <script type="module">
+      import {
+        addMusicTrackToPlaylist,
+        createMusicPlaylist,
+        deleteMusicTrack,
+        listMusicPlaylists,
+        listMusicProjects,
+        listMusicTracks,
+        saveMusicProject,
+        saveMusicTrack,
+        updateMusicTrack,
+      } from '/musicLibrary.test.js';
+
+      const out = document.getElementById('result');
+      const phase = new URLSearchParams(location.search).get('phase');
+      let checks = 0;
+      function assert(condition, message) {
+        if (!condition) throw new Error(`FAIL: ${message}`);
+        checks += 1;
+      }
+      function pass() {
+        out.textContent = `MUSIC_LIBRARY_TESTS_PASSED:${checks}`;
+      }
+
+      try {
+        if (phase === 'write') {
+          const project = await saveMusicProject({
+            title: 'IndexedDB Persistence Test',
+            description: 'Verifies local library persistence across browser restarts.',
+            genre: 'Electronic',
+          });
+          const audioBlob = new Blob([new Uint8Array([82, 73, 70, 70, 1, 2, 3, 4])], { type: 'audio/wav' });
+          const artworkBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' });
+          const master = await saveMusicTrack({
+            projectId: project.id,
+            title: 'Test Master',
+            genre: 'Electronic',
+            tempoBpm: 124,
+            durationSeconds: 30,
+            key: 'A minor',
+            mood: 'nocturnal',
+            provider: 'Browser fixture',
+            providerModel: 'test-model',
+            providerPrompt: 'Test provenance',
+            licenseName: 'Test license',
+            rightsHolder: 'Test artist',
+            usagePermission: 'personal_only',
+            status: 'review',
+            audioBlob,
+            artworkBlob,
+          });
+          const version = await saveMusicTrack({
+            versionOfTrackId: master.id,
+            projectId: project.id,
+            title: 'Test Master revised',
+            genre: 'Electronic',
+            provider: 'Browser fixture',
+            status: 'draft',
+            audioBlob,
+          });
+          const concurrentVersions = await Promise.all([1, 2].map((index) => saveMusicTrack({
+            versionOfTrackId: master.id,
+            projectId: project.id,
+            title: `Concurrent revision ${index}`,
+            genre: 'Electronic',
+            audioBlob,
+          })));
+          const stem = await saveMusicTrack({
+            projectId: project.id,
+            title: 'Test Drums stem',
+            genre: 'Electronic',
+            kind: 'stem',
+            parentTrackId: master.id,
+            audioBlob,
+          });
+          let rejectedCrossKindVersion = false;
+          try {
+            await saveMusicTrack({ versionOfTrackId: stem.id, title: 'Invalid master revision', genre: 'Electronic', kind: 'master', audioBlob });
+          } catch (error) {
+            rejectedCrossKindVersion = error instanceof Error && error.message.includes('same asset type');
+          }
+          const otherMaster = await saveMusicTrack({ title: 'Other parent master', genre: 'Electronic', audioBlob });
+          let rejectedCrossParentStemVersion = false;
+          try {
+            await saveMusicTrack({ versionOfTrackId: stem.id, title: 'Invalid stem revision', genre: 'Electronic', kind: 'stem', parentTrackId: otherMaster.id, audioBlob });
+          } catch (error) {
+            rejectedCrossParentStemVersion = error instanceof Error && error.message.includes('same parent master');
+          }
+          const disposableMaster = await saveMusicTrack({ title: 'Master to delete', genre: 'Electronic', audioBlob });
+          const retainedStem = await saveMusicTrack({ title: 'Stem to retain', genre: 'Electronic', kind: 'stem', parentTrackId: disposableMaster.id, audioBlob });
+          await deleteMusicTrack(disposableMaster.id);
+          const playlist = await createMusicPlaylist('Test playlist');
+          await addMusicTrackToPlaylist(playlist.id, master.id);
+          await updateMusicTrack(master.id, { favorite: true, status: 'approved' });
+          const listed = await listMusicTracks();
+          assert(listed.some((track) => track.id === stem.id && track.parentTrackId === master.id), 'stem should link to its master');
+          assert(version.version === 2 && version.familyId === master.familyId, 'new version should continue its version family');
+          assert(concurrentVersions.map((entry) => entry.version).sort().join(',') === '3,4', 'simultaneous revisions should receive unique sequential versions');
+          assert(rejectedCrossKindVersion, 'master and stem version families should not mix');
+          assert(rejectedCrossParentStemVersion, 'stem revisions should retain the same parent master');
+          assert(listed.some((track) => track.id === retainedStem.id && track.parentTrackId === null), 'deleting a master should keep its stem but clear the dangling parent link');
+          assert((await listMusicProjects()).some((entry) => entry.id === project.id), 'project should be readable after write');
+          localStorage.setItem('aetheris-library-browser-test-ids', JSON.stringify({ projectId: project.id, masterId: master.id, versionId: version.id, stemId: stem.id, retainedStemId: retainedStem.id, playlistId: playlist.id }));
+          pass();
+        } else if (phase === 'reload') {
+          const ids = JSON.parse(localStorage.getItem('aetheris-library-browser-test-ids') || '{}');
+          assert(typeof ids.projectId === 'string', 'test IDs should survive browser restart');
+          const [projects, tracks, playlists] = await Promise.all([listMusicProjects(), listMusicTracks(), listMusicPlaylists()]);
+          const project = projects.find((entry) => entry.id === ids.projectId);
+          const master = tracks.find((entry) => entry.id === ids.masterId);
+          const version = tracks.find((entry) => entry.id === ids.versionId);
+          const stem = tracks.find((entry) => entry.id === ids.stemId);
+          const retainedStem = tracks.find((entry) => entry.id === ids.retainedStemId);
+          const playlist = playlists.find((entry) => entry.id === ids.playlistId);
+          assert(Boolean(project), 'project should survive browser restart');
+          assert(Boolean(master?.audioBlob && master.audioBlob.size === 8), 'audio Blob bytes should survive browser restart');
+          assert(Boolean(master && Array.from(new Uint8Array(await master.audioBlob.arrayBuffer())).join(',') === '82,73,70,70,1,2,3,4'), 'audio Blob content should remain intact');
+          assert(Boolean(master?.artworkBlob && master.artworkBlob.size === 4), 'artwork Blob should survive browser restart');
+          assert(Boolean(master?.favorite && master.status === 'approved'), 'favorite and production status should persist');
+          assert(Boolean(master?.usagePermission === 'personal_only' && master.licenseName === 'Test license' && master.rightsHolder === 'Test artist' && master.providerPrompt === 'Test provenance'), 'rights, permission and provenance metadata should persist');
+          assert(Boolean(version?.version === 2 && version.familyId === master?.familyId), 'version history should persist');
+          assert(Boolean(stem?.kind === 'stem' && stem.parentTrackId === master?.id), 'stem relationship should persist');
+          assert(Boolean(retainedStem?.kind === 'stem' && retainedStem.parentTrackId === null), 'unlinked stem should survive browser restart without a dangling master reference');
+          assert(Boolean(playlist?.trackIds.includes(master?.id)), 'playlist membership should persist');
+          pass();
+        } else {
+          throw new Error('Unknown test phase.');
+        }
+      } catch (error) {
+        out.textContent = `MUSIC_LIBRARY_TESTS_FAILED:${error instanceof Error ? error.stack || error.message : String(error)}`;
+      }
+    </script>
+  </body>
+</html>

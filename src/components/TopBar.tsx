@@ -7,6 +7,7 @@ import {
   EyeOff,
   Grid3x3,
   Keyboard,
+  Library,
   LogIn,
   LogOut,
   Radio,
@@ -16,7 +17,7 @@ import {
 import type { User } from 'firebase/auth';
 import { VisualizerMode } from '../types/radio';
 
-export type WorkspaceTab = 'broadcast' | 'synth' | 'creator' | 'collective' | 'superintendent';
+export type WorkspaceTab = 'broadcast' | 'synth' | 'creator' | 'library' | 'collective' | 'superintendent';
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
@@ -42,6 +43,7 @@ const NAV_ITEMS: { id: WorkspaceTab; label: string }[] = [
   { id: 'broadcast', label: 'Live Broadcast' },
   { id: 'synth', label: 'Synth Studio' },
   { id: 'creator', label: 'AI Creator' },
+  { id: 'library', label: 'Music Library' },
   { id: 'collective', label: 'Collective 512' },
   { id: 'superintendent', label: 'Superintendent' },
 ];
@@ -120,6 +122,7 @@ export function TopBar({
                     : 'text-[#8B949E] hover:text-[#F1F3F5]'
                 }`}
               >
+                {item.id === 'library' && <Library className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />}
                 {item.label}
                 {active && (
                   <span
@@ -315,6 +318,8 @@ export function TopBar({
                 ? 'Synth'
                 : item.id === 'creator'
                   ? 'Create'
+                  : item.id === 'library'
+                    ? 'Library'
                   : item.id === 'collective'
                     ? 'Collective'
                     : 'Super';

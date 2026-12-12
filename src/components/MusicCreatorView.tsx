@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { AlertTriangle, Download, LoaderCircle, Music2, ShieldCheck, Sparkles } from 'lucide-react';
+import { AlertTriangle, Download, HardDrive, LoaderCircle, Music2, ShieldCheck, Sparkles } from 'lucide-react';
 import { apiUrl } from '../lib/apiClient';
+import { listMusicProjects, saveMusicTrack, type MusicProject } from '../lib/musicLibrary';
+import { buildGeneratedTrackLibraryInput, type CreatorGenerationSnapshot } from '../lib/creatorTrackMetadata';
 
 interface ProviderStatus {
   provider: string;
@@ -26,6 +28,7 @@ interface GeneratedTrack {
   durationIsApproximate: boolean;
   priceUsd: number;
   stemsAvailable: boolean;
+  generationInputs: CreatorGenerationSnapshot;
 }
 
 const FIELD_CLASS = 'w-full rounded-md border border-white/12 bg-[#0B0D11] px-3 py-2 text-sm text-[#F1F3F5] outline-none focus:border-amber-500/60';
@@ -49,6 +52,21 @@ export function MusicCreatorView() {
   const [error, setError] = useState<string | null>(null);
   const [track, setTrack] = useState<GeneratedTrack | null>(null);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
+  const [projects, setProjects] = useState<MusicProject[]>([]);
+  const [saveProjectId, setSaveProjectId] = useState('');
+  const [isSavingLocal, setIsSavingLocal] = useState(false);
+  const [localSaveMessage, setLocalSaveMessage] = useState<string | null>(null);
+  const [localSaveError, setLocalSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    listMusicProjects().then((result) => {
+      if (!cancelled) setProjects(result);
+    }).catch(() => {
+      if (!cancelled) setProjects([]);
+    });
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -101,6 +119,8 @@ export function MusicCreatorView() {
   async function handleGenerate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
+    setLocalSaveMessage(null);
+    setLocalSaveError(null);
     setTrack(null);
     if (!confirmPaidGeneration) {
       setError('Confirm the exact per-track charge before starting generation.');
@@ -112,20 +132,36 @@ export function MusicCreatorView() {
     }
     setIsGenerating(true);
     try {
+      const generationInputs: CreatorGenerationSnapshot = {
+        title,
+        genre,
+        tempoBpm,
+        key,
+        mood,
+        durationSeconds,
+        creativeDirection,
+        instrumentalOnly,
+        lyrics: instrumentalOnly ? '' : lyrics.trim(),
+        format,
+      };
       const response = await fetch(apiUrl('/api/music/generate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title,
-          genre,
-          tempoBpm,
-          key,
-          mood,
-          durationSeconds,
-          creativeDirection,
-          instrumentalOnly,
-          ...(instrumentalOnly || !lyrics.trim() ? {} : { lyrics }),
-          format,
+          title: generationInputs.title,
+          genre: generationInputs.genre,
+          tempoBpm: generationInputs.tempoBpm,
+          key: generationInputs.key,
+          mood: generationInputs.mood,
+          durationSeconds: generationInputs.durationSeconds,
+          creativeDirection: generationInputs.creativeDirection,
+          instrumentalOnly: generationInputs.instrumentalOnly,
+          ...(
+            generationInputs.instrumentalOnly || !generationInputs.lyrics
+              ? {}
+              : { lyrics: generationInputs.lyrics }
+          ),
+          format: generationInputs.format,
           confirmPaidGeneration,
         }),
       });
@@ -134,11 +170,36 @@ export function MusicCreatorView() {
       if (result.type !== 'audio-track' || typeof result.audioBase64 !== 'string' || !result.audioBase64) {
         throw new Error('The server did not return generated audio. Text output is not treated as a track.');
       }
-      setTrack(result as GeneratedTrack);
+      setTrack({ ...(result as Omit<GeneratedTrack, 'generationInputs'>), generationInputs });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Music generation failed.');
     } finally {
       setIsGenerating(false);
+    }
+  }
+
+  async function handleSaveToLibrary() {
+    if (!track) return;
+    setIsSavingLocal(true);
+    setLocalSaveError(null);
+    setLocalSaveMessage(null);
+    try {
+      const binary = atob(track.audioBase64);
+      const buffer = new ArrayBuffer(binary.length);
+      const bytes = new Uint8Array(buffer);
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      const audioBlob = new Blob([buffer], { type: track.mimeType });
+      const saved = await saveMusicTrack(buildGeneratedTrackLibraryInput(
+        track,
+        audioBlob,
+        saveProjectId || null,
+        track.generationInputs
+      ));
+      setLocalSaveMessage(`Saved v${saved.version} to this browser's local library. No additional provider call was made.`);
+    } catch (caught) {
+      setLocalSaveError(caught instanceof Error ? caught.message : 'Could not save this audio to local browser storage.');
+    } finally {
+      setIsSavingLocal(false);
     }
   }
 
@@ -161,6 +222,7 @@ export function MusicCreatorView() {
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(300px,0.72fr)]">
         <form onSubmit={handleGenerate} className="space-y-5 rounded-xl border border-white/8 bg-[#111419]/90 p-5">
           <div className="grid gap-4 sm:grid-cols-2">
+            <label className="sm:col-span-2"><span className={LABEL_CLASS}>Production project for local save</span><select className={FIELD_CLASS} value={saveProjectId} onChange={(e) => setSaveProjectId(e.target.value)}><option value="">No project</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.title}</option>)}</select></label>
             <label><span className={LABEL_CLASS}>Track title</span><input className={FIELD_CLASS} value={title} maxLength={100} required onChange={(e) => setTitle(e.target.value)} /></label>
             <label><span className={LABEL_CLASS}>Genre</span><input className={FIELD_CLASS} value={genre} maxLength={80} required onChange={(e) => setGenre(e.target.value)} placeholder="e.g. Future Garage" /></label>
             <label><span className={LABEL_CLASS}>Tempo · BPM</span><input className={FIELD_CLASS} type="number" min={40} max={220} step={1} value={tempoBpm} required onChange={(e) => setTempoBpm(Number(e.target.value))} /></label>
@@ -201,6 +263,9 @@ export function MusicCreatorView() {
               <div><div className="font-semibold">{track.title}</div><div className="mt-1 text-xs text-[#9AA4B2]">Audio generated by {track.provider} · {track.mimeType} · {Math.ceil(track.audioBytes / 1024 / 1024)} MiB</div></div>
               <audio controls preload="metadata" className="w-full" src={downloadUrl}>Your browser does not support audio playback.</audio>
               <a href={downloadUrl} download={`${track.title.replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '') || 'aetheris-track'}.${format}`} className="inline-flex items-center gap-2 rounded-md border border-white/12 bg-[#0B0D11] px-3 py-2 text-sm text-[#F1F3F5] hover:border-amber-400/40"><Download className="h-4 w-4" aria-hidden="true" />Download {format.toUpperCase()}</a>
+              <button type="button" disabled={isSavingLocal} onClick={() => void handleSaveToLibrary()} className="inline-flex items-center gap-2 rounded-md border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-100 hover:bg-amber-500/20 disabled:opacity-50"><HardDrive className="h-4 w-4" aria-hidden="true" />{isSavingLocal ? 'Saving locally…' : 'Save to this device’s Library'}</button>
+              {localSaveMessage && <div role="status" className="text-xs text-emerald-300">{localSaveMessage}</div>}
+              {localSaveError && <div role="alert" className="text-xs text-red-300">{localSaveError}</div>}
               {track.generatedText && <div className="rounded-md border border-white/8 bg-[#0B0D11] p-3"><div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-[#9AA4B2]">Provider text output · lyrics/structure, not audio</div><pre className="max-h-56 overflow-auto whitespace-pre-wrap text-xs leading-relaxed text-[#C7CED8]">{track.generatedText}</pre></div>}
             </div>
           ) : <div className="rounded-lg border border-dashed border-white/12 p-4 text-sm text-[#87909C]">Your generated master and provider text output will appear here. This page does not invent a text-only result if audio is absent.</div>}

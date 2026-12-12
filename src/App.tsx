@@ -12,6 +12,7 @@ import { CollectiveView } from './components/CollectiveView';
 import { LiveBroadcastView } from './components/LiveBroadcastView';
 import { MidiControllerModal } from './components/MidiControllerModal';
 import { MusicCreatorView } from './components/MusicCreatorView';
+import { MusicLibraryView } from './components/MusicLibraryView';
 import { MoodReactiveBackgroundCanvas } from './components/MoodReactiveBackgroundCanvas';
 import { ProductionBreakdownModal } from './components/ProductionBreakdownModal';
 import { SuperintendentView } from './components/SuperintendentView';
@@ -1216,7 +1217,9 @@ export default function App() {
           </div>
         )}
 
-        {loading || !collective ? (
+        {activeTab === 'library' ? (
+          <MusicLibraryView />
+        ) : loading || !collective ? (
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {Array.from({ length: 4 }).map((_, i) => (
