@@ -30,6 +30,7 @@ import {
 import { SwarmSuperintendent } from './server/swarmSuperintendent.ts';
 import { getAiModelTelemetry } from './server/modelRouter.ts';
 import { createIpRateLimiter } from './server/rateLimit.ts';
+import { createBroadcastUploadRouter, type BroadcastUploadRouteOptions } from './server/broadcastUploadRouter.ts';
 import {
   generateLyriaTrack,
   LYRIA_PRICE_USD_PER_TRACK,
@@ -2021,7 +2022,7 @@ class BroadcastEngine {
     }
   }}
 
-export async function createApp(options: { withWebSocket?: boolean } = {}) {
+export async function createApp(options: { withWebSocket?: boolean; broadcastUpload?: BroadcastUploadRouteOptions } = {}) {
   const withWebSocket = options.withWebSocket ?? true;
   const app = express();
   // Fly terminates TLS/proxying in front of this process; use its forwarded client IP for per-client limits.
@@ -2062,6 +2063,12 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     next();
   });
   app.use(express.json({ limit: '2mb' }));
+
+  // The upload API is mounted only when the caller explicitly supplies verified
+  // Firebase auth plus durable station ACL, storage and queue adapters.
+  if (options.broadcastUpload) {
+    app.use('/api/broadcast/library', createBroadcastUploadRouter(options.broadcastUpload));
+  }
 
   // Public AI generation endpoints consume provider quota. Keep generous limits for normal listeners
   // while preventing a single client from exhausting the shared Gemini budget.
