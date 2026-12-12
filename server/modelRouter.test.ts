@@ -56,6 +56,9 @@ test('downshifts thinking levels for models without XHIGH support', () => {
   assert.equal(resolveThinkingLevel('gemini-4-carbon', 'xhigh'), 'high');
   assert.equal(resolveThinkingLevel('gemini-4-argon', 'xhigh'), 'high');
   assert.equal(resolveThinkingLevel('gemini-4-neon', 'xhigh'), 'xhigh');
+  assert.equal(resolveThinkingLevel('gemini-4-hydrogen', 'xhigh'), 'xhigh');
+  assert.equal(resolveThinkingLevel('gemini-4-carbon', 'minimal'), 'low');
+  assert.equal(resolveThinkingLevel('gemini-4-argon', 'minimal'), 'low');
   assert.equal(resolveThinkingLevel('gemini-4-hydrogen', 'minimal'), 'low');
   assert.equal(resolveThinkingLevel('gemini-3.5-flash-lite', 'minimal'), 'minimal');
 });
