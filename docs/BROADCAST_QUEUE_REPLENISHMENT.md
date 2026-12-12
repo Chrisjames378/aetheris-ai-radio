@@ -27,3 +27,8 @@ The current `LocalDjPlaybackEngine` schedules a fixed batch at session start. It
 ## Verification
 
 The dedicated `testBroadcastQueueReplenishment` command is included in CI. Required coverage includes rights filtering, status filtering, genre selection, exclusions, bounded batches, invalid audio, duplicate IDs, concurrent read coalescing, exhaustion and zero-length history.
+
+
+## Rolling playback integration
+
+The local DJ engine now exposes `appendTracks()` for adding decoded assets to the active Web Audio graph. It schedules equal-power crossfades against the current tail, rejects late/duplicate/oversized appends, and keeps the live queue capped at eight tracks. Completed non-final tracks are pruned from the active queue and their decoded-sample accounting is released, allowing the host to request another batch as the queue falls below its low-water mark. The host must still orchestrate `BroadcastQueueReplenisher`, observe playback snapshots, record played IDs, and request a batch early enough for the crossfade lead time. Automated CI and physical-device playback validation are still required.
