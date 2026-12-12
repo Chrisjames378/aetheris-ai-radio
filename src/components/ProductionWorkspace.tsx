@@ -38,6 +38,7 @@ export function ProductionWorkspace() {
   const [crossfadeBusy,setCrossfadeBusy] = useState(false);
   const [djEnergyByTrack,setDjEnergyByTrack] = useState<Record<string,number>>({});
   const [djTargetEnergy,setDjTargetEnergy] = useState(0.55);
+  const [djMasterVolume,setDjMasterVolume] = useState(0.8);
   const djPlayerRef = useRef<LocalDjPlaybackEngine|null>(null);
   const [djPlayback,setDjPlayback] = useState<LocalDjPlaybackSnapshot>({status:'idle',currentTrackId:null,currentTrackTitle:null,positionSeconds:0,durationSeconds:0,trackIndex:0,trackCount:0,message:'Ready to play local library tracks.'});
 
@@ -70,6 +71,7 @@ export function ProductionWorkspace() {
     djPlayerRef.current = player;
     try {
       await player.start(queue.map((track)=>({id:track.id,title:track.title,audioBlob:track.audioBlob})),Math.min(8,crossfadeOverlap),matchDjLevels);
+      player.setMasterVolume(djMasterVolume);
       setNotice('Local DJ playback started. This is device-local listening, not a live broadcast.');
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not start local DJ playback.');
@@ -370,6 +372,9 @@ export function ProductionWorkspace() {
           </div>
           <p className="mt-2 text-xs text-white">{djPlayback.currentTrackTitle ?? djPlayback.message}</p>
           {djPlayback.durationSeconds>0 && <div className="mt-2"><div className="h-1.5 overflow-hidden rounded bg-white/10"><div className="h-full bg-emerald-400" style={{width:`${Math.min(100,djPlayback.positionSeconds/djPlayback.durationSeconds*100)}%`}}/></div><p className="mt-1 text-[10px] text-[#84909E] tabular-nums">{Math.floor(djPlayback.positionSeconds)}s / {Math.floor(djPlayback.durationSeconds)}s · Track {Math.min(djPlayback.trackIndex+1,djPlayback.trackCount)} of {djPlayback.trackCount}</p></div>}
+          <label className="mt-3 block text-[11px] text-[#B7C1CC]">Master volume · {Math.round(djMasterVolume*100)}%
+            <input aria-label="DJ master volume" type="range" min="0" max="1" step="0.01" value={djMasterVolume} onChange={(event)=>{const value=Number(event.target.value);setDjMasterVolume(value);djPlayerRef.current?.setMasterVolume(value);}} className="mt-1 w-full accent-emerald-400"/>
+          </label>
           <div className="mt-3 flex flex-wrap gap-2">
             <button type="button" className={button} disabled={automaticQueue.length===0||djPlayback.status==='preparing'||djPlayback.status==='playing'||djPlayback.status==='paused'} onClick={()=>void startLocalDjPlayback()}>{djPlayback.status==='ended'?'Play queue again':'Play automatic queue'}</button>
             <button type="button" className={button} disabled={djPlayback.status!=='playing'} onClick={()=>void pauseLocalDjPlayback()}>Pause</button>
