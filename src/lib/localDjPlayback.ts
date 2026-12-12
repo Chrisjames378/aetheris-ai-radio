@@ -79,8 +79,7 @@ export class LocalDjPlaybackEngine {
   private sources: AudioBufferSourceNode[] = [];
   private gains: GainNode[] = [];
   private timer: ReturnType<typeof setInterval> | null = null;
-  private startedAt = 0;
-  private pausedAt = 0;
+  private baseTime = 0;
   private schedule: LocalDjScheduleEntry[] = [];
   private tracks: LocalDjTrack[] = [];
   private callback: PlaybackCallback;
@@ -154,7 +153,7 @@ export class LocalDjPlaybackEngine {
         this.sources.push(source);
         this.gains.push(gainNode);
       });
-      this.startedAt = baseTime;
+      this.baseTime = baseTime;
       this.emit({ status: 'playing', durationSeconds: endTime, message: 'Local DJ session playing. Audio remains on this device.' });
       this.timer = setInterval(() => this.updatePosition(baseTime), 250);
       this.sources[this.sources.length - 1]?.addEventListener('ended', () => {
@@ -183,7 +182,7 @@ export class LocalDjPlaybackEngine {
   async pause(): Promise<void> {
     if (!this.context || this.snapshot.status !== 'playing') return;
     await this.context.suspend();
-    this.pausedAt = this.context.currentTime;
+    this.updatePosition(this.baseTime);
     this.clearTimer();
     this.emit({ status: 'paused', message: 'Playback paused.' });
   }
@@ -191,14 +190,8 @@ export class LocalDjPlaybackEngine {
   async resume(): Promise<void> {
     if (!this.context || this.snapshot.status !== 'paused') return;
     await this.context.resume();
-    const baseTime = this.context.currentTime - this.snapshot.positionSeconds;
-    this.sources.forEach((source) => {
-      try { source.stop(); } catch { /* already ended */ }
-    });
-    this.clearTimer();
-    // Resume from the current track with its remaining portion; previously scheduled sources are rebuilt from decoded buffers.
-    this.emit({ status: 'error', message: 'Resume requires restarting the selected queue from the beginning on this browser. Press Play Queue to restart.' });
-    await this.stop();
+    this.emit({ status: 'playing', message: 'Playback resumed.' });
+    this.timer = setInterval(() => this.updatePosition(this.baseTime), 250);
   }
 
   async stop(): Promise<void> {
