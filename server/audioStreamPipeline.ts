@@ -1153,6 +1153,14 @@ class StationStreamChannel {
       if (recoveryDecision === 'no-listeners') return;
       if (recoveryDecision === 'exhausted') {
         this.mp3RestartExhausted = true;
+        // Do not leave listeners connected indefinitely to a stream that can no longer recover.
+        for (const client of this.mp3Clients) {
+          client.closed = true;
+          if (!client.res.destroyed && !client.res.writableEnded) client.res.end();
+        }
+        this.mp3Clients.clear();
+        this.mp3FrameRing = [];
+        this.mp3FrameRingBytes = 0;
         console.error(`[Stream MP3 ${this.stationId}] encoder recovery exhausted: ${reason.slice(0, 160)}`);
         return;
       }
