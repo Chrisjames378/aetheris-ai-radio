@@ -1,0 +1,78 @@
+import type { StationGenre } from '../src/types/radio.ts';
+import { decodeBroadcastAudio, type AudioDecodeOptions } from './audioAssetDecoder.ts';
+import type { BroadcastMasterAsset } from './broadcastLibraryIngest.ts';
+import type { DurableBroadcastQueueRecord, FileBroadcastAssetStore, FileBroadcastStationQueue } from './broadcastDurableAdapters.ts';
+
+export interface BroadcastPlaybackWorkerDependencies {
+  store: Pick<FileBroadcastAssetStore, 'getAsset'>;
+  queue: Pick<FileBroadcastStationQueue, 'claimNext' | 'complete' | 'fail'>;
+  pipeline: {
+    enqueueMusicPcm(stationId: StationGenre, pcm: Buffer): boolean;
+    isMusicQueueIdle(stationId: StationGenre): boolean;
+  };
+  decode?: (bytes: Uint8Array, format: BroadcastMasterAsset['format'], options?: AudioDecodeOptions) => Promise<Buffer>;
+  wait?: (ms: number) => Promise<void>;
+  now?: () => number;
+  playbackTimeoutMs?: number;
+}
+
+export type BroadcastPlaybackResult =
+  | { status: 'idle' }
+  | { status: 'played'; queueId: string; assetId: string; decodedBytes: number }
+  | { status: 'failed'; queueId: string; assetId: string; reason: string };
+
+const defaultWait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Single-station queue consumer. Run one worker per station per mounted
+ * persistent volume. The 8-minute lease covers the five-minute ingest limit,
+ * decoder budget and full playback; a DB-backed lease renewal is required if
+ * this worker is adapted to longer tracks or multi-host deployments.
+ */
+export class BroadcastPlaybackWorker {
+  private readonly decode: NonNullable<BroadcastPlaybackWorkerDependencies['decode']>;
+  private readonly wait: NonNullable<BroadcastPlaybackWorkerDependencies['wait']>;
+  private readonly now: () => number;
+  private readonly playbackTimeoutMs: number;
+
+  constructor(private readonly deps: BroadcastPlaybackWorkerDependencies) {
+    this.decode = deps.decode ?? decodeBroadcastAudio;
+    this.wait = deps.wait ?? defaultWait;
+    this.now = deps.now ?? Date.now;
+    this.playbackTimeoutMs = deps.playbackTimeoutMs ?? 360_000;
+    if (!Number.isInteger(this.playbackTimeoutMs) || this.playbackTimeoutMs < 1_000 || this.playbackTimeoutMs > 360_000) {
+      throw new Error('Playback drain timeout must be between 1 second and 6 minutes.');
+    }
+  }
+
+  async runOnce(stationId: StationGenre): Promise<BroadcastPlaybackResult> {
+    const claimed = await this.deps.queue.claimNext(stationId, 8 * 60_000, 3);
+    if (!claimed) return { status: 'idle' };
+    try {
+      const stored = await this.deps.store.getAsset(claimed.ownerId, stationId, claimed.assetId);
+      if (!stored) throw new Error('Queued broadcast asset is missing.');
+      const asset = stored.asset;
+      if (asset.assetId !== claimed.assetId || asset.ownerId !== claimed.ownerId ||
+          asset.stationId !== stationId || asset.rights.confirmedBy !== asset.ownerId ||
+          !['approved', 'on_air'].includes(asset.rights.status) ||
+          !['broadcast', 'commercial'].includes(asset.rights.usagePermission)) {
+        throw new Error('Queued broadcast asset failed ownership or rights validation.');
+      }
+      const pcm = await this.decode(stored.bytes, asset.format);
+      if (!this.deps.pipeline.enqueueMusicPcm(stationId, pcm)) {
+        throw new Error('Station music queue is full or rejected decoded PCM.');
+      }
+      const deadline = this.now() + this.playbackTimeoutMs;
+      while (!this.deps.pipeline.isMusicQueueIdle(stationId)) {
+        if (this.now() >= deadline) throw new Error('Station playback did not drain before its safety deadline.');
+        await this.wait(250);
+      }
+      await this.deps.queue.complete(stationId, claimed.queueId);
+      return { status: 'played', queueId: claimed.queueId, assetId: claimed.assetId, decodedBytes: pcm.byteLength };
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Unknown playback failure';
+      await this.deps.queue.fail(stationId, claimed.queueId, 3);
+      return { status: 'failed', queueId: claimed.queueId, assetId: claimed.assetId, reason };
+    }
+  }
+}
