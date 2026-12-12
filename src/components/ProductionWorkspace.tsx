@@ -31,6 +31,8 @@ export function ProductionWorkspace() {
   const [fadeOutSeconds,setFadeOutSeconds] = useState(0);
   const [processingId,setProcessingId] = useState('');
   const [masteringId,setMasteringId] = useState('');
+  const [compressorThresholdDb,setCompressorThresholdDb] = useState(-24);
+  const [compressorRatio,setCompressorRatio] = useState(2.5);
   const [eqGains,setEqGains] = useState<number[]>([...EQUALIZER_PRESETS.Flat]);
   const [eqPreset,setEqPreset] = useState('Flat');
   const [crossfadeFirstId,setCrossfadeFirstId] = useState('');
@@ -185,7 +187,7 @@ export function ProductionWorkspace() {
     setMasteringId(track.id);
     setNotice('Measuring and RMS-normalising a new master revision locally. The original will remain unchanged…');
     try {
-      const mastered = await masterAudioBlobToRmsTarget(track.audioBlob,{targetRmsDbfs:-18,peakCeilingDbfs:-1,maxGainDb:12,compressor:{thresholdDb:-24,ratio:2.5,attackMs:10,releaseMs:120,kneeDb:6,makeupGainDb:0}});
+      const mastered = await masterAudioBlobToRmsTarget(track.audioBlob,{targetRmsDbfs:-18,peakCeilingDbfs:-1,maxGainDb:12,compressor:{thresholdDb:compressorThresholdDb,ratio:compressorRatio,attackMs:10,releaseMs:120,kneeDb:6,makeupGainDb:0}});
       const durationSeconds = mastered.result.analysisAfter.frameCount / mastered.result.analysisAfter.sampleRate;
       const saved = await import('../lib/musicLibrary').then(({ saveMusicTrack }) => saveMusicTrack({
         projectId: track.projectId,
@@ -200,7 +202,7 @@ export function ProductionWorkspace() {
         mood: track.mood,
         provider: 'Aetheris local mastering processor',
         providerModel: 'RMS target normalisation, soft-knee compressor and sample-peak ceiling',
-        providerPrompt: `RMS target -18 dBFS; soft-knee linked stereo compressor threshold -24 dB, ratio 2.5:1, attack 10 ms, release 120 ms, knee 6 dB; sample peak ceiling -1 dBFS; applied gain ${mastered.result.appliedGainDb.toFixed(2)} dB; before RMS ${mastered.result.analysisBefore.rmsDbfs.toFixed(2)} dBFS; after RMS ${mastered.result.analysisAfter.rmsDbfs.toFixed(2)} dBFS; after sample peak ${mastered.result.analysisAfter.samplePeakDbfs.toFixed(2)} dBFS; peakLimited ${mastered.result.peakLimited}; compressorMaxGR ${mastered.result.compressor?.maximumGainReductionDb.toFixed(2) ?? 'not applied'} dB; compressorAvgGR ${mastered.result.compressor?.averageGainReductionDb.toFixed(2) ?? 'not applied'} dB; source ${track.id} v${track.version}`,
+        providerPrompt: `RMS target -18 dBFS; soft-knee linked stereo compressor threshold ${compressorThresholdDb} dB, ratio ${compressorRatio}:1, attack 10 ms, release 120 ms, knee 6 dB; sample peak ceiling -1 dBFS; applied gain ${mastered.result.appliedGainDb.toFixed(2)} dB; before RMS ${mastered.result.analysisBefore.rmsDbfs.toFixed(2)} dBFS; after RMS ${mastered.result.analysisAfter.rmsDbfs.toFixed(2)} dBFS; after sample peak ${mastered.result.analysisAfter.samplePeakDbfs.toFixed(2)} dBFS; peakLimited ${mastered.result.peakLimited}; compressorMaxGR ${mastered.result.compressor?.maximumGainReductionDb.toFixed(2) ?? 'not applied'} dB; compressorAvgGR ${mastered.result.compressor?.averageGainReductionDb.toFixed(2) ?? 'not applied'} dB; source ${track.id} v${track.version}`,
         licenseName: track.licenseName,
         rightsHolder: track.rightsHolder,
         usagePermission: track.usagePermission,
@@ -467,8 +469,9 @@ export function ProductionWorkspace() {
         <audio controls preload="metadata" className="mt-3 w-full" src={audioUrls[track.id]} />
         <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={button} disabled={analyzingId===track.id} onClick={()=>void analyzeTrack(track)}>{analyzingId===track.id?'Analysing…':'Analyse audio'}</button><button type="button" className={button} disabled={busy||track.status==='review'} onClick={()=>void markTrack(track.id,'review')}>Send to review</button><button type="button" className={button} disabled={busy||track.status==='approved'} onClick={()=>void markTrack(track.id,'approved')}>Approve master</button></div>
         <button type="button" className={button+' mt-2'} disabled={processingId===track.id||track.kind!=='master'} onClick={()=>void createProcessedRevision(track)}>{processingId===track.id?'Processing locally…':'Create processed WAV revision'}</button>
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2"><label className="text-[11px] text-[#B7C1CC]">Compressor threshold: {compressorThresholdDb} dB<input aria-label="Compressor threshold" className="mt-1 w-full accent-amber-400" type="range" min="-36" max="-12" step="1" value={compressorThresholdDb} onChange={(event)=>setCompressorThresholdDb(Number(event.target.value))}/></label><label className="text-[11px] text-[#B7C1CC]">Compressor ratio: {compressorRatio.toFixed(1)}:1<input aria-label="Compressor ratio" className="mt-1 w-full accent-amber-400" type="range" min="1" max="6" step="0.5" value={compressorRatio} onChange={(event)=>setCompressorRatio(Number(event.target.value))}/></label></div>
         <button type="button" className={button+' mt-2 ml-2'} disabled={processingId===track.id||masteringId===track.id||track.kind!=='master'} onClick={()=>void createRmsMasteredRevision(track)}>{masteringId===track.id?'Mastering locally…':'Create RMS-mastered revision'}</button>
-        <p className="mt-1 text-[10px] text-[#84909E]">Gentle linked-stereo soft-knee compression (2.5:1, -24 dB threshold), -18 dBFS RMS target and -1 dBFS sample-peak ceiling. This is not LUFS/EBU R128 mastering or true-peak limiting; spectral correction is not included.</p>
+        <p className="mt-1 text-[10px] text-[#84909E]">Adjustable linked-stereo soft-knee compression ({compressorRatio.toFixed(1)}:1, {compressorThresholdDb} dB threshold), -18 dBFS RMS target and -1 dBFS sample-peak ceiling. This is not LUFS/EBU R128 mastering or true-peak limiting; spectral correction is not included.</p>
         {analysis[track.id] && <div className="mt-3 rounded-md border border-white/10 bg-black/20 p-3"><p className="text-xs font-semibold text-white">Local audio diagnostics</p><div className="mt-2 grid grid-cols-2 gap-2 text-[11px] text-[#B7C1CC] sm:grid-cols-3"><span>Duration: {analysis[track.id].durationSeconds.toFixed(2)}s</span><span>Sample rate: {analysis[track.id].sampleRate} Hz</span><span>Channels: {analysis[track.id].channelCount}</span><span>Sample peak: {analysis[track.id].peakAmplitude.toFixed(4)}</span><span>RMS: {analysis[track.id].rmsAmplitude.toFixed(4)}</span><span>Clipped: {(analysis[track.id].clippedSampleRatio*100).toFixed(3)}%</span></div>{analysis[track.id].warnings.length>0?<ul className="mt-2 list-disc pl-4 text-[11px] text-amber-200">{analysis[track.id].warnings.map((warning)=><li key={warning}>{warning}</li>)}</ul>:<p className="mt-2 text-[11px] text-emerald-300">No basic silence or clipping warning detected. This is not a mastering quality certification.</p>}</div>}
       </div>)}</div>}
     </section>
