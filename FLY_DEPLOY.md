@@ -2,6 +2,28 @@
 
 Vercel remains the frontend host. Fly.io runs the persistent Express/WebSocket process and FFmpeg encoders required by the continuous MP3, Ogg/Opus and WAV endpoints.
 
+## Install the Fly CLI
+
+The Android Termux attempt using `npm install -g flyctl` did not install the native Fly CLI. Use the official Windows installer on the Surface Pro 6, or the official Linux installer in a supported Linux/WSL environment:
+
+**Windows PowerShell:**
+
+```powershell
+iwr https://fly.io/install.ps1 -useb | iex
+fly version
+fly auth login
+```
+
+**Linux / WSL:**
+
+```sh
+curl -L https://fly.io/install.sh | sh
+fly version
+fly auth login
+```
+
+Fly's installer and platform-specific instructions are documented in the [official Fly.io CLI installation guide](https://fly.io/docs/flyctl/install/).
+
 ## 1. Create and deploy the Fly app
 
 From the repository root, with the Fly.io CLI installed and authenticated:
