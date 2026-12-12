@@ -8,7 +8,7 @@ All settings are optional environment variables. Invalid values fall back to def
 
 - `AETHERIS_AI_TASK_DEADLINE_MS` sets the default aggregate task deadline in milliseconds (default `300000`).
 - `AETHERIS_AI_DEADLINE_<TASK>_MS` overrides the deadline for an orchestration task (`COMPOSITION`, `REFINEMENT`, `EVALUATION`, `BROADCAST`, or `STATION_DISCOVERY`).
-- `AETHERIS_AI_BUDGET_<TASK>_MAX_CALLS` sets the aggregate provider-call limit for a work-task (`COMPOSITION`, `REFINEMENT`, `EVALUATION`, `BROADCAST`, `STATION_DISCOVERY`, `EMBEDDING`, or `TTS`).
+- `AETHERIS_AI_BUDGET_<TASK>_MAX_CALLS` sets the aggregate provider-call limit for a work-task (`COMPOSITION`, `REFINEMENT`, `EVALUATION`, `BROADCAST`, `STATION_DISCOVERY`, or `EMBEDDING`).
 - `AETHERIS_AI_BUDGET_<TASK>_MAX_OUTPUT_TOKENS` sets an output-token limit where that work-task supports it.
 - `AETHERIS_AI_PRICE_<MODEL>_INPUT_USD_PER_MILLION_TOKENS` and `AETHERIS_AI_PRICE_<MODEL>_OUTPUT_USD_PER_MILLION_TOKENS` optionally provide local per-model rates. Replace non-alphanumeric characters in the model name with underscores and uppercase it.
 
@@ -17,7 +17,7 @@ Defaults are visible at `/api/ai/models/status` under `execution.policy`. That e
 ## Limits and operational notes
 
 - Interactions output caps are enforced by setting `generation_config.max_output_tokens` to the remaining allowance. The budget is enforced locally across retries and fallbacks.
-- Embeddings and TTS do not expose the same output-token cap; their calls are counted and receive the task abort signal, but cannot be capped by output tokens through this controller.
+- Embeddings do not expose the same output-token cap; embedding calls are counted and receive the task abort signal. TTS remains on its existing GenerateContent path and is not yet included in these budgets or usage aggregates.
 - SDK cancellation is best-effort. Aborting a client request does not guarantee that Google stopped server-side processing or that billing stopped.
 - Usage and cost figures are attribution estimates, not invoices. They include only usage returned by the provider and local rates explicitly supplied by the operator.
 - Existing station configuration persistence is unchanged; execution controls are process-local and do not rewrite saved station settings.

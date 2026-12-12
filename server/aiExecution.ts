@@ -1,6 +1,6 @@
 import type { AiTask } from './modelRouter.ts';
 
-export type AiWorkTask = AiTask | 'embedding' | 'tts';
+export type AiWorkTask = AiTask | 'embedding';
 export type AiCallUsage = {
   inputTokens?: number;
   outputTokens?: number;
@@ -36,7 +36,6 @@ const DEFAULT_TASK_POLICIES: Record<AiWorkTask, TaskPolicy> = {
   broadcast: { maxCalls: 4, maxOutputTokens: 16_384 },
   station_discovery: { maxCalls: 8, maxOutputTokens: 65_536 },
   embedding: { maxCalls: 1, maxOutputTokens: null },
-  tts: { maxCalls: 2, maxOutputTokens: null },
 };
 
 interface TaskUsageState {
