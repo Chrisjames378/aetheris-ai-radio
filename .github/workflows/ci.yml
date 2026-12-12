@@ -2,9 +2,9 @@ name: Aetheris AI Radio CI
 
 on:
   pull_request:
-    branches: [main, fix/live-radio-stream-routing, agent/manus/music-library-backup, feat/creator-producer-library-integration]
+    branches: [main, fix/live-radio-stream-routing, agent/manus/music-library-backup, feat/creator-producer-library-integration, feat/automatic-dj-queue-planner, feat/server-broadcast-reliability-foundation]
   push:
-    branches: [main, fix/live-radio-stream-routing, feat/ai-collective-multi-model-upgrade, integration/ai-radio-mainline, feat/creator-producer-library-integration, feat/automatic-dj-queue-planner]
+    branches: [main, fix/live-radio-stream-routing, feat/ai-collective-multi-model-upgrade, integration/ai-radio-mainline, feat/creator-producer-library-integration, feat/automatic-dj-queue-planner, feat/server-broadcast-reliability-foundation]
 
 permissions:
   contents: read
@@ -42,6 +42,9 @@ jobs:
 
       - name: AI model router tests
         run: bun run testAI
+
+      - name: Server broadcast reliability tests
+        run: bun run testBroadcastReliability
 
       - name: Producer workflow tests
         run: bun run testProducerWorkflow

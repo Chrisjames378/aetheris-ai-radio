@@ -1,4 +1,5 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
+import { calculateBroadcastRetryDelay, decideEncoderRecovery, isCurrentEncoderProcess, hasEncoderBeenStable, recordStationRenderOutcome, shouldRecoverStationRender, type StationRenderHealth } from './broadcastReliability.ts';
 import type { Request, Response } from 'express';
 import { normToParamValue } from '../src/audio/automationConfig.ts';
 import {
@@ -753,6 +754,16 @@ interface HttpEncodedClient {
   closed: boolean;
 }
 
+interface OggStreamClient {
+  res: Response;
+  proc: ChildProcessWithoutNullStreams | null;
+  closed: boolean;
+  restartAttempts: number;
+  restartTimer: NodeJS.Timeout | null;
+  restartExhausted: boolean;
+  processStartedAt: number;
+}
+
 class StationStreamChannel {
   public readonly stationId: StationGenre;
   private activeDeck: PatchSynthDeck;
@@ -769,6 +780,10 @@ class StationStreamChannel {
   private lastComposedAt = Date.now();
   private lastRmsDb = -60;
   private lastPeakDb = -60;
+  private droppedWavBlocks = 0;
+  private droppedMp3Chunks = 0;
+  private droppedOggChunks = 0;
+  private skippedEncoderInputBlocks = 0;
 
   private wavClients = new Set<HttpWavClient>();
   private mp3Clients = new Set<HttpEncodedClient>();
@@ -776,16 +791,35 @@ class StationStreamChannel {
   private mp3FrameRing: Buffer[] = [];
   private mp3FrameRingBytes = 0;
   private mp3IdleTimer: NodeJS.Timeout | null = null;
+  private mp3RestartTimer: NodeJS.Timeout | null = null;
+  private mp3RestartAttempts = 0;
+  private mp3EncoderRestartCount = 0;
+  private mp3EncoderFailureCount = 0;
+  private mp3RestartExhausted = false;
+  private mp3EncoderStartedAt = 0;
 
-  private oggClients = new Set<{
-    res: Response;
-    proc: ChildProcessWithoutNullStreams;
-    closed: boolean;
-  }>();
+  private oggClients = new Set<OggStreamClient>();
+  private oggEncoderRestartCount = 0;
+  private oggEncoderFailureCount = 0;
+  private oggEncoderRecoveryExhaustedCount = 0;
 
   constructor(stationId: StationGenre, initialPatch: SynthPatch) {
     this.stationId = stationId;
     this.activeDeck = new PatchSynthDeck(stationId, initialPatch, 0);
+  }
+
+  public recoverRenderState() {
+    // Rebuild only transient synth state from the last known patch. Stream
+    // listeners and encoder processes remain attached to this station channel.
+    const patch = this.activeDeck.patch;
+    const step = this.activeDeck.currentStep64;
+    this.activeDeck = new PatchSynthDeck(this.stationId, patch, step);
+    this.outgoingDeck = null;
+    this.crossfadeRemaining = 0;
+    this.voiceQueue = [];
+    this.voiceCursor = 0;
+    this.musicDuckGain = 1;
+    this.lastComposedAt = Date.now();
   }
 
   public updatePatch(patch: SynthPatch) {
@@ -898,6 +932,8 @@ class StationStreamChannel {
       }
       if (client.res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
         client.res.write(pcm);
+      } else {
+        this.droppedWavBlocks += 1;
       }
     }
 
@@ -905,22 +941,23 @@ class StationStreamChannel {
     if (this.mp3Encoder && !this.mp3Encoder.killed && this.mp3Encoder.stdin.writable) {
       if (this.mp3Encoder.stdin.writableLength < MAX_CLIENT_QUEUE_BYTES) {
         this.mp3Encoder.stdin.write(pcm);
+      } else {
+        this.skippedEncoderInputBlocks += 1;
       }
     }
 
     // Feed Ogg/Opus HTTP clients
     for (const oggClient of this.oggClients) {
-      if (
-        oggClient.closed ||
-        oggClient.res.destroyed ||
-        oggClient.proc.killed ||
-        !oggClient.proc.stdin.writable
-      ) {
+      if (oggClient.closed || oggClient.res.destroyed || oggClient.res.writableEnded) {
         this.oggClients.delete(oggClient);
         continue;
       }
-      if (oggClient.proc.stdin.writableLength < MAX_CLIENT_QUEUE_BYTES) {
-        oggClient.proc.stdin.write(pcm);
+      const encoder = oggClient.proc;
+      if (!encoder || !encoder.stdin.writable) continue;
+      if (encoder.stdin.writableLength < MAX_CLIENT_QUEUE_BYTES) {
+        encoder.stdin.write(pcm);
+      } else {
+        this.skippedEncoderInputBlocks += 1;
       }
     }
   }
@@ -930,6 +967,90 @@ class StationStreamChannel {
     const merged = Buffer.concat(this.ringChunks);
     if (merged.length <= maxBytes) return merged;
     return merged.subarray(merged.length - maxBytes);
+  }
+
+  private startOggEncoder(client: OggStreamClient) {
+    if (client.closed || client.res.destroyed || client.res.writableEnded) return;
+    const proc = spawn(
+      'ffmpeg',
+      [
+        '-hide_banner', '-loglevel', 'error',
+        '-f', 's16le', '-ar', String(STREAM_SAMPLE_RATE),
+        '-ac', String(STREAM_CHANNELS), '-i', 'pipe:0',
+        '-c:a', 'libopus', '-b:a', '128k',
+        '-f', 'ogg', '-page_duration', '40000',
+        '-flush_packets', '1', 'pipe:1',
+      ],
+      { stdio: ['pipe', 'pipe', 'pipe'] }
+    );
+    client.proc = proc;
+    client.processStartedAt = Date.now();
+
+    proc.stdout.on('data', (chunk: Buffer) => {
+      // Ignore late output from an encoder that has already failed or been replaced.
+      if (!isCurrentEncoderProcess(client.proc, proc, client.closed) || client.res.destroyed || client.res.writableEnded) return;
+      if (hasEncoderBeenStable(client.processStartedAt, Date.now())) {
+        client.restartAttempts = 0;
+        client.restartExhausted = false;
+      }
+      if (client.res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
+        client.res.write(chunk);
+      } else {
+        this.droppedOggChunks += 1;
+      }
+    });
+    proc.stderr.on('data', (buffer: Buffer) => {
+      const message = buffer.toString().trim();
+      if (message) console.warn(`[Stream OGG ${this.stationId}] ${message.slice(0, 160)}`);
+    });
+    let failureHandled = false;
+    const handleFailure = (reason: string) => {
+      if (failureHandled || client.proc !== proc || client.closed) return;
+      failureHandled = true;
+      client.proc = null;
+      this.oggEncoderFailureCount += 1;
+      const recoveryDecision = decideEncoderRecovery(client.closed ? 0 : 1, client.restartAttempts);
+      if (recoveryDecision === 'no-listeners') return;
+      if (recoveryDecision === 'exhausted') {
+        client.restartExhausted = true;
+        this.oggEncoderRecoveryExhaustedCount += 1;
+        client.closed = true;
+        this.oggClients.delete(client);
+        if (!client.res.destroyed && !client.res.writableEnded) client.res.end();
+        console.error(`[Stream OGG ${this.stationId}] encoder recovery exhausted: ${reason.slice(0, 160)}`);
+        return;
+      }
+      client.restartAttempts += 1;
+      this.oggEncoderRestartCount += 1;
+      const delayMs = calculateBroadcastRetryDelay(client.restartAttempts);
+      client.restartTimer = setTimeout(() => {
+        client.restartTimer = null;
+        if (!client.closed && !client.res.destroyed && !client.res.writableEnded) {
+          this.startOggEncoder(client);
+        }
+      }, delayMs);
+      console.warn(`[Stream OGG ${this.stationId}] encoder failed; retry ${client.restartAttempts}/5 scheduled in ${delayMs}ms.`);
+    };
+    proc.on('error', (error: Error) => {
+      handleFailure(error.message);
+    });
+    proc.stdin.on('error', (error: Error) => {
+      handleFailure(`encoder input: ${error.message}`);
+    });
+    proc.stdout.on('error', (error: Error) => {
+      handleFailure(`encoder output: ${error.message}`);
+    });
+    proc.on('exit', (code, signal) => {
+      handleFailure(`exit code=${code}, signal=${signal ?? 'none'}`);
+    });
+    const preRoll = this.getPreRollPcm(STREAM_SAMPLE_RATE * 4 * 1.2);
+    if (preRoll.length > 0 && proc.stdin.writable) {
+      try {
+        proc.stdin.write(preRoll);
+      } catch (error) {
+        handleFailure(error instanceof Error ? error.message : 'pre-roll input failed');
+      }
+    }
   }
 
   private ensureMp3Encoder() {
@@ -969,16 +1090,47 @@ class StationStreamChannel {
     );
 
     this.mp3Encoder = proc;
+    this.mp3EncoderStartedAt = Date.now();
     this.mp3FrameRing = [];
     this.mp3FrameRingBytes = 0;
 
-    // Seed with 1.5s pre-roll PCM so initial MP3 frames flush immediately
-    const preRoll = this.getPreRollPcm(STREAM_SAMPLE_RATE * 4 * 1.5);
-    if (preRoll.length > 0 && proc.stdin.writable) {
-      proc.stdin.write(preRoll);
-    }
+    let failureHandled = false;
+    const handleFailure = (reason: string) => {
+      if (failureHandled || this.mp3Encoder !== proc) return;
+      failureHandled = true;
+      this.mp3Encoder = null;
+      this.mp3EncoderFailureCount += 1;
+      try {
+        if (!proc.killed) proc.kill('SIGTERM');
+      } catch {
+        // Process may already have exited or failed to spawn.
+      }
+      const recoveryDecision = decideEncoderRecovery(this.mp3Clients.size, this.mp3RestartAttempts);
+      if (recoveryDecision === 'no-listeners') return;
+      if (recoveryDecision === 'exhausted') {
+        this.mp3RestartExhausted = true;
+        console.error(`[Stream MP3 ${this.stationId}] encoder recovery exhausted: ${reason.slice(0, 160)}`);
+        return;
+      }
+      this.mp3RestartAttempts += 1;
+      this.mp3EncoderRestartCount += 1;
+      const delayMs = calculateBroadcastRetryDelay(this.mp3RestartAttempts);
+      if (this.mp3RestartTimer) clearTimeout(this.mp3RestartTimer);
+      this.mp3RestartTimer = setTimeout(() => {
+        this.mp3RestartTimer = null;
+        if (this.mp3Clients.size > 0 && !this.mp3Encoder) this.ensureMp3Encoder();
+      }, delayMs);
+      console.warn(`[Stream MP3 ${this.stationId}] encoder failed; retry ${this.mp3RestartAttempts}/5 scheduled in ${delayMs}ms.`);
+    };
 
     proc.stdout.on('data', (chunk: Buffer) => {
+      // A failed process may still flush buffered stdout after recovery has started.
+      // Never mix stale encoder frames into the replacement stream.
+      if (!isCurrentEncoderProcess(this.mp3Encoder, proc)) return;
+      if (hasEncoderBeenStable(this.mp3EncoderStartedAt, Date.now())) {
+        this.mp3RestartAttempts = 0;
+        this.mp3RestartExhausted = false;
+      }
       this.mp3FrameRing.push(chunk);
       this.mp3FrameRingBytes += chunk.length;
       while (this.mp3FrameRingBytes > 24576 && this.mp3FrameRing.length > 1) {
@@ -993,22 +1145,32 @@ class StationStreamChannel {
         }
         if (client.res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
           client.res.write(chunk);
+        } else {
+          this.droppedMp3Chunks += 1;
         }
       }
     });
 
     proc.stderr.on('data', (errBuf: Buffer) => {
       const msg = errBuf.toString().trim();
-      if (msg) {
-        console.warn(`[Stream MP3 ${this.stationId}] ${msg}`);
-      }
+      if (msg) console.warn(`[Stream MP3 ${this.stationId}] ${msg.slice(0, 160)}`);
+    });
+    proc.on('error', (error: Error) => handleFailure(error.message));
+    proc.stdin.on('error', (error: Error) => handleFailure(`encoder input: ${error.message}`));
+    proc.stdout.on('error', (error: Error) => handleFailure(`encoder output: ${error.message}`));
+    proc.on('exit', (code, signal) => {
+      handleFailure(`exit code=${code}, signal=${signal ?? 'none'}`);
     });
 
-    proc.on('exit', () => {
-      if (this.mp3Encoder === proc) {
-        this.mp3Encoder = null;
+    // Feed pre-roll only after all process and stream failure handlers are attached.
+    const preRoll = this.getPreRollPcm(STREAM_SAMPLE_RATE * 4 * 1.5);
+    if (preRoll.length > 0 && proc.stdin.writable) {
+      try {
+        proc.stdin.write(preRoll);
+      } catch (error) {
+        handleFailure(error instanceof Error ? error.message : 'pre-roll input failed');
       }
-    });
+    }
   }
 
   private scheduleMp3IdleCheck() {
@@ -1055,7 +1217,7 @@ class StationStreamChannel {
 
       const client: HttpWavClient = { res, closed: false };
       this.wavClients.add(client);
-      req.on('close', () => {
+      res.on('close', () => {
         client.closed = true;
         this.wavClients.delete(client);
       });
@@ -1067,63 +1229,34 @@ class StationStreamChannel {
       res.setHeader('Content-Type', 'audio/ogg');
       res.setHeader('icy-br', '128');
 
-      const proc = spawn(
-        'ffmpeg',
-        [
-          '-hide_banner',
-          '-loglevel',
-          'error',
-          '-f',
-          's16le',
-          '-ar',
-          String(STREAM_SAMPLE_RATE),
-          '-ac',
-          String(STREAM_CHANNELS),
-          '-i',
-          'pipe:0',
-          '-c:a',
-          'libopus',
-          '-b:a',
-          '128k',
-          '-f',
-          'ogg',
-          '-page_duration',
-          '40000',
-          '-flush_packets',
-          '1',
-          'pipe:1',
-        ],
-        { stdio: ['pipe', 'pipe', 'pipe'] }
-      );
-
-      const oggClient = { res, proc, closed: false };
+      const oggClient: OggStreamClient = {
+        res, proc: null, closed: false, restartAttempts: 0,
+        restartTimer: null, restartExhausted: false, processStartedAt: 0,
+      };
       this.oggClients.add(oggClient);
-
-      const preRoll = this.getPreRollPcm(STREAM_SAMPLE_RATE * 4 * 1.2);
-      if (preRoll.length > 0 && proc.stdin.writable) {
-        proc.stdin.write(preRoll);
-      }
-
-      proc.stdout.on('data', (chunk: Buffer) => {
-        if (!oggClient.closed && !res.destroyed && res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
-          res.write(chunk);
-        }
-      });
+      this.startOggEncoder(oggClient);
 
       const cleanup = () => {
         if (oggClient.closed) return;
         oggClient.closed = true;
         this.oggClients.delete(oggClient);
-        try {
-          proc.stdin.end();
-          proc.kill('SIGTERM');
-        } catch {
-          // Ignore
+        if (oggClient.restartTimer) {
+          clearTimeout(oggClient.restartTimer);
+          oggClient.restartTimer = null;
+        }
+        const activeProc = oggClient.proc;
+        oggClient.proc = null;
+        if (activeProc) {
+          try {
+            if (activeProc.stdin.writable) activeProc.stdin.end();
+            if (!activeProc.killed) activeProc.kill('SIGTERM');
+          } catch {
+            // Ignore process teardown races.
+          }
         }
       };
 
-      req.on('close', cleanup);
-      proc.on('exit', cleanup);
+      res.on('close', cleanup);
       return;
     }
 
@@ -1132,6 +1265,10 @@ class StationStreamChannel {
     res.setHeader('Content-Type', 'audio/mpeg');
     res.setHeader('icy-br', '192');
 
+    if (this.mp3Clients.size === 0 && this.mp3RestartExhausted) {
+      this.mp3RestartAttempts = 0;
+      this.mp3RestartExhausted = false;
+    }
     this.ensureMp3Encoder();
     const client: HttpEncodedClient = { res, closed: false };
 
@@ -1151,14 +1288,28 @@ class StationStreamChannel {
     }
 
     this.mp3Clients.add(client);
-    req.on('close', () => {
+    res.on('close', () => {
       client.closed = true;
       this.mp3Clients.delete(client);
+      // A shared encoder has no recovery work to do without listeners. Cancel
+      // pending retries now so a later listener starts with a clean retry budget.
+      if (this.mp3Clients.size === 0) {
+        if (this.mp3RestartTimer) {
+          clearTimeout(this.mp3RestartTimer);
+          this.mp3RestartTimer = null;
+        }
+        this.mp3RestartAttempts = 0;
+        this.mp3RestartExhausted = false;
+      }
       this.scheduleMp3IdleCheck();
     });
   }
 
   public stop() {
+    if (this.mp3RestartTimer) {
+      clearTimeout(this.mp3RestartTimer);
+      this.mp3RestartTimer = null;
+    }
     if (this.mp3IdleTimer) {
       clearTimeout(this.mp3IdleTimer);
       this.mp3IdleTimer = null;
@@ -1178,9 +1329,12 @@ class StationStreamChannel {
 
     for (const client of this.oggClients) {
       client.closed = true;
+      if (client.restartTimer) clearTimeout(client.restartTimer);
+      const activeProc = client.proc;
+      client.proc = null;
       try {
-        if (client.proc.stdin.writable) client.proc.stdin.end();
-        if (!client.proc.killed) client.proc.kill('SIGTERM');
+        if (activeProc?.stdin.writable) activeProc.stdin.end();
+        if (activeProc && !activeProc.killed) activeProc.kill('SIGTERM');
       } catch {
         // Ignore process teardown races.
       }
@@ -1206,6 +1360,23 @@ class StationStreamChannel {
     return this.wavClients.size + this.mp3Clients.size + this.oggClients.size;
   }
 
+  public getDeliveryHealth() {
+    return {
+      droppedWavBlocks: this.droppedWavBlocks,
+      droppedMp3Chunks: this.droppedMp3Chunks,
+      droppedOggChunks: this.droppedOggChunks,
+      skippedEncoderInputBlocks: this.skippedEncoderInputBlocks,
+      mp3EncoderRestartCount: this.mp3EncoderRestartCount,
+      mp3EncoderFailureCount: this.mp3EncoderFailureCount,
+      mp3RestartAttempts: this.mp3RestartAttempts,
+      mp3RestartExhausted: this.mp3RestartExhausted,
+      oggEncoderRestartCount: this.oggEncoderRestartCount,
+      oggEncoderFailureCount: this.oggEncoderFailureCount,
+      oggEncoderRecoveryExhaustedCount: this.oggEncoderRecoveryExhaustedCount,
+      oggEncoderRestartingListeners: [...this.oggClients].filter((client) => !client.closed && client.proc === null && client.restartTimer !== null).length,
+    };
+  }
+
   public getTelemetry(): StationStreamTelemetry {
     const step64 = this.activeDeck.currentStep64;
     return {
@@ -1222,7 +1393,7 @@ class StationStreamChannel {
       crossfading: this.crossfadeRemaining > 0,
       voiceActive: this.voiceQueue.length > 0,
       mp3EncoderActive: Boolean(this.mp3Encoder && !this.mp3Encoder.killed),
-      oggEncoderActive: this.oggClients.size > 0,
+      oggEncoderActive: [...this.oggClients].some((client) => Boolean(client.proc && !client.proc.killed)),
       bar: Math.floor(step64 / 16) % 4,
       step: step64 % 16,
       lastComposedAt: this.lastComposedAt,
@@ -1235,6 +1406,12 @@ export class AudioStreamPipeline {
   private running = false;
   private timer: NodeJS.Timeout | null = null;
   private nextTickMs = 0;
+  private schedulerTickCount = 0;
+  private schedulerMissedTickCount = 0;
+  private schedulerLastTickAt = 0;
+  private schedulerMaxLagMs = 0;
+  private stationTickHealth = new Map<StationGenre, StationRenderHealth>();
+  private stationRenderRecoveryAttempts = new Map<StationGenre, number>();
 
   private readonly scratchAL = new Float32Array(BLOCK_FRAMES);
   private readonly scratchAR = new Float32Array(BLOCK_FRAMES);
@@ -1282,13 +1459,56 @@ export class AudioStreamPipeline {
     const now = Date.now();
     let ticksDue = 0;
     while (this.nextTickMs <= now && ticksDue < 2) {
-      for (const channel of this.channels.values()) {
-        channel.tickBlock(
-          this.scratchAL,
-          this.scratchAR,
-          this.scratchBL,
-          this.scratchBR
-        );
+      const tickLagMs = Math.max(0, now - this.nextTickMs);
+      this.schedulerMaxLagMs = Math.max(this.schedulerMaxLagMs, tickLagMs);
+      if (tickLagMs > BLOCK_MS) this.schedulerMissedTickCount += 1;
+      this.schedulerTickCount += 1;
+      this.schedulerLastTickAt = now;
+      for (const [stationId, channel] of this.channels.entries()) {
+        try {
+          channel.tickBlock(
+            this.scratchAL,
+            this.scratchAR,
+            this.scratchBL,
+            this.scratchBR
+          );
+          const health = this.stationTickHealth.get(stationId);
+          if (health) {
+            this.stationTickHealth.set(
+              stationId,
+              recordStationRenderOutcome(health, { type: 'success' }).health,
+            );
+          }
+          this.stationRenderRecoveryAttempts.delete(stationId);
+        } catch (error) {
+          const outcome = recordStationRenderOutcome(
+            this.stationTickHealth.get(stationId) ?? null,
+            {
+              type: 'failure',
+              at: now,
+              reason: error instanceof Error ? error.message : 'Unknown station render failure',
+            },
+          );
+          this.stationTickHealth.set(stationId, outcome.health);
+          const recoveryAttempts = this.stationRenderRecoveryAttempts.get(stationId) ?? 0;
+          if (shouldRecoverStationRender(outcome.health.consecutiveFailures, recoveryAttempts)) {
+            this.stationRenderRecoveryAttempts.set(stationId, recoveryAttempts + 1);
+            try {
+              channel.recoverRenderState();
+              console.warn(`[Stream ${stationId}] rebuilt synth state after ${outcome.health.consecutiveFailures} consecutive render failures.`);
+            } catch (recoveryError) {
+              console.error(`[Stream ${stationId}] synth state recovery failed: ${recoveryError instanceof Error ? recoveryError.message.slice(0, 160) : 'unknown recovery error'}`);
+            }
+          }
+          if (outcome.shouldLog) {
+            console.error(`[Stream ${stationId}] station render tick failed (${outcome.health.consecutiveFailures} consecutive): ${outcome.health.lastError}`);
+          }
+          // A single station fault must not abort the shared scheduler or starve other stations.
+          this.scratchAL.fill(0);
+          this.scratchAR.fill(0);
+          this.scratchBL.fill(0);
+          this.scratchBR.fill(0);
+        }
       }
       this.nextTickMs += BLOCK_MS;
       ticksDue += 1;
@@ -1328,6 +1548,44 @@ export class AudioStreamPipeline {
       return;
     }
     channel.attachHttpClient(req, res, format, stationName, genreLabel);
+  }
+
+  public getOperationalStatus() {
+    const telemetry = this.getTelemetryMap();
+    const stationIds = Object.keys(telemetry) as StationGenre[];
+    return {
+      running: this.running,
+      channelCount: this.channels.size,
+      scheduler: {
+        tickCount: this.schedulerTickCount,
+        missedTickCount: this.schedulerMissedTickCount,
+        lastTickAt: this.schedulerLastTickAt || null,
+        maxObservedLagMs: this.schedulerMaxLagMs,
+      },
+      totalHttpListeners: this.getTotalHttpListeners(),
+      renderedStationCount: stationIds.filter((id) => telemetry[id].totalSecondsRendered > 0).length,
+      stations: stationIds.map((stationId) => {
+        const station = telemetry[stationId];
+        return {
+          stationId,
+          rendered: station.totalSecondsRendered > 0,
+          totalSecondsRendered: station.totalSecondsRendered,
+          listeners: station.activeHttpListeners,
+          mp3EncoderActive: station.mp3EncoderActive,
+          oggEncoderActive: station.oggEncoderActive,
+          rmsDb: station.rmsDb,
+          peakDb: station.peakDb,
+          delivery: this.channels.get(stationId)?.getDeliveryHealth() ?? null,
+          renderHealth: this.stationTickHealth.get(stationId) ?? {
+            totalFailures: 0,
+            consecutiveFailures: 0,
+            lastFailureAt: null,
+            lastLoggedAt: null,
+            lastError: null,
+          },
+        };
+      }),
+    };
   }
 
   public getTotalHttpListeners(): number {

@@ -2426,10 +2426,12 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     const host = req.get('host') || `localhost:${PORT}`;
     const origin = `${proto}://${host}`;
     const telemetry = engine.streamPipeline.getTelemetryMap();
+    const pipelineStatus = engine.streamPipeline.getOperationalStatus();
 
     res.json({
       ok: true,
       serverEpochMs: Date.now(),
+      pipeline: pipelineStatus,
       totalHttpListeners: engine.streamPipeline.getTotalHttpListeners(),
       stations: engine.getStationIds().map((genre) => {
         const st = engine.stations[genre];
