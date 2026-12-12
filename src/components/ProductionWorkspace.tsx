@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { advanceProducerStage } from '../lib/producerWorkflow';
+import { advanceProducerStage, recordProducerDecision } from '../lib/producerWorkflow';
+import { analyzeAudioBlob, type AudioAnalysis } from '../lib/audioAnalysis';
 import { PRODUCER_QUALITY_GATES, evaluateProducerGate, type ProducerGateEvidence } from '../lib/producerQualityGates';
 import { createProductionLink, loadProductionLink, saveProductionLink, type ProductionLink } from '../lib/productionWorkflowBridge';
 import { listMusicProjects, listMusicTracks, updateMusicTrack, type MusicProject, type MusicTrack } from '../lib/musicLibrary';
@@ -17,6 +18,9 @@ export function ProductionWorkspace() {
   const [notice,setNotice] = useState('Loading local production library…');
   const [busy,setBusy] = useState(false);
   const [audioUrls,setAudioUrls] = useState<Record<string,string>>({});
+  const [analysis,setAnalysis] = useState<Record<string,AudioAnalysis>>({});
+  const [analyzingId,setAnalyzingId] = useState('');
+  const [decisionNote,setDecisionNote] = useState('');
 
   const refresh = useCallback(async () => {
     const [nextProjects,nextTracks] = await Promise.all([listMusicProjects(),listMusicTracks()]);
@@ -76,6 +80,37 @@ export function ProductionWorkspace() {
     }
   };
 
+  const analyzeTrack = async (track: MusicTrack) => {
+    setAnalyzingId(track.id);
+    setNotice('Decoding and analysing the saved audio locally…');
+    try {
+      const result = await analyzeAudioBlob(track.audioBlob);
+      setAnalysis((previous) => ({ ...previous, [track.id]: result }));
+      setNotice('Audio analysis complete. Original library audio was not changed.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Audio analysis failed in this browser.');
+    } finally {
+      setAnalyzingId('');
+    }
+  };
+
+  const saveDecision = () => {
+    if (!link || !decisionNote.trim()) return;
+    try {
+      const producer = recordProducerDecision(link.producer, link.producer.revision, {
+        id: globalThis.crypto?.randomUUID?.() ?? `decision-${Date.now()}`,
+        stage: link.producer.stage,
+        note: decisionNote.trim(),
+        createdAt: Date.now(),
+      });
+      const next = { ...link, producer };
+      saveProductionLink(next);
+      setLink(next);
+      setDecisionNote('');
+      setNotice('Producer decision saved against the current stage.');
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not save producer decision.'); }
+  };
+
   const markTrack = async (trackId: string, status: MusicTrack['status']) => {
     setBusy(true);
     try { await updateMusicTrack(trackId,{status}); await refresh(); setNotice('Library track status updated.'); }
@@ -119,6 +154,12 @@ export function ProductionWorkspace() {
         <div className="mt-4 flex flex-wrap gap-1.5">{stages.map((stage,index)=><span key={stage} className={'rounded px-2 py-1 text-[10px] '+(index<=stages.indexOf(link.producer.stage)?'bg-amber-400/15 text-amber-200':'bg-white/5 text-[#687482]')}>{stage.replace('_',' ')}</span>)}</div>
         <p className="mt-3 text-sm text-white">Current stage: <strong className="text-amber-200">{link.producer.stage.replace('_',' ')}</strong> · revision {link.producer.revision}</p>
         {gate && <div className="mt-4 space-y-2"><h3 className="text-sm font-semibold text-white">{gate.label} evidence gate</h3>{gate.requiredEvidence.map((id)=><label key={id} className="flex items-center gap-2 text-xs text-[#C0C8D1]"><input type="checkbox" checked={(evidence[gate.id]??[]).some((item)=>item.id===id)} onChange={(event)=>toggleEvidence(gate.id,id,event.target.checked)} className="accent-amber-400"/>{id.replaceAll('-',' ')}</label>)}</div>}
+        <div className="mt-4 space-y-2">
+          <h3 className="text-sm font-semibold text-white">Producer stage notes and decisions</h3>
+          <textarea value={decisionNote} onChange={(event)=>setDecisionNote(event.target.value)} maxLength={2000} rows={3} placeholder="Record an arrangement choice, mix revision, sound-design decision or review note…" className="w-full rounded-md border border-white/10 bg-[#0B0D11] p-3 text-sm text-white" />
+          <button type="button" className={button} disabled={!decisionNote.trim()||link.producer.status!=='active'} onClick={saveDecision}>Save decision to this stage</button>
+          <div className="space-y-2">{link.producer.decisions.filter((item)=>item.stage===link.producer.stage).map((item)=><article key={item.id} className="rounded-md border border-white/10 p-3"><p className="text-xs text-[#D4DCE5]">{item.note}</p><p className="mt-1 text-[10px] text-[#778493]">{new Date(item.createdAt).toLocaleString()}</p></article>)}</div>
+        </div>
         <button type="button" className={button+' mt-4'} disabled={link.producer.stage==='ready'||link.producer.status!=='active'} onClick={advance}>Advance production stage</button>
         <p className="mt-2 text-[11px] text-[#778493]">Evidence checkboxes are user attestations, not automatic audio-quality measurements. Producer state is stored in this browser; audio bytes remain in IndexedDB.</p>
       </> : <p className="mt-3 text-sm text-[#AAB4C0]">Start the workflow to attach production stages to this library project.</p>}
@@ -129,7 +170,8 @@ export function ProductionWorkspace() {
       <div className="mt-3 space-y-3">{projectTracks.map((track)=><div key={track.id} className="rounded-lg border border-white/10 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2"><div><strong className="text-sm text-white">{track.title}</strong><p className="text-xs text-[#9AA4B2]">v{track.version} · {track.provider} / {track.providerModel} · {track.mimeType} · {Math.ceil(track.audioBytes/1024)} KiB</p></div><span className="text-xs text-amber-200">{track.status}</span></div>
         <audio controls preload="metadata" className="mt-3 w-full" src={audioUrls[track.id]} />
-        <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={button} disabled={busy||track.status==='review'} onClick={()=>void markTrack(track.id,'review')}>Send to review</button><button type="button" className={button} disabled={busy||track.status==='approved'} onClick={()=>void markTrack(track.id,'approved')}>Approve master</button></div>
+        <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={button} disabled={analyzingId===track.id} onClick={()=>void analyzeTrack(track)}>{analyzingId===track.id?'Analysing…':'Analyse audio'}</button><button type="button" className={button} disabled={busy||track.status==='review'} onClick={()=>void markTrack(track.id,'review')}>Send to review</button><button type="button" className={button} disabled={busy||track.status==='approved'} onClick={()=>void markTrack(track.id,'approved')}>Approve master</button></div>
+        {analysis[track.id] && <div className="mt-3 rounded-md border border-white/10 bg-black/20 p-3"><p className="text-xs font-semibold text-white">Local audio diagnostics</p><div className="mt-2 grid grid-cols-2 gap-2 text-[11px] text-[#B7C1CC] sm:grid-cols-3"><span>Duration: {analysis[track.id].durationSeconds.toFixed(2)}s</span><span>Sample rate: {analysis[track.id].sampleRate} Hz</span><span>Channels: {analysis[track.id].channelCount}</span><span>Peak: {analysis[track.id].peakAmplitude.toFixed(4)}</span><span>RMS: {analysis[track.id].rmsAmplitude.toFixed(4)}</span><span>Clipped: {(analysis[track.id].clippedSampleRatio*100).toFixed(3)}%</span></div>{analysis[track.id].warnings.length>0?<ul className="mt-2 list-disc pl-4 text-[11px] text-amber-200">{analysis[track.id].warnings.map((warning)=><li key={warning}>{warning}</li>)}</ul>:<p className="mt-2 text-[11px] text-emerald-300">No basic silence or clipping warning detected. This is not a mastering quality certification.</p>}</div>}
       </div>)}</div>}
     </section>
   </section>;
