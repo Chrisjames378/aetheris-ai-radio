@@ -6,6 +6,7 @@ import { createServer, get as httpGet, type IncomingMessage, type ClientRequest 
 import type { Request, Response } from 'express';
 import { INITIAL_PATCHES } from './collectiveRegistry.ts';
 import { AudioStreamPipeline } from './audioStreamPipeline.ts';
+import { decodeBroadcastAudio } from './audioAssetDecoder.ts';
 
 test('decoded music PCM reaches an active WAV listener and the station queue drains', { timeout: 10_000 }, async () => {
   const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
@@ -641,3 +642,75 @@ for (const formatCase of [
     }
   });
 }
+
+
+test('real FFmpeg-decoded library master produces non-silent PCM bytes for a connected WAV listener', {
+  skip: !ffmpegAvailableForStreamTests,
+  timeout: 15_000,
+}, async () => {
+  const encoded = spawnSync('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', 'sine=frequency=523.25:sample_rate=44100',
+    '-t', '1', '-ac', '2', '-c:a', 'pcm_s16le', '-f', 'wav', 'pipe:1',
+  ], { encoding: 'buffer', maxBuffer: 2 * 1024 * 1024 });
+  assert.equal(encoded.status, 0, encoded.stderr.toString());
+  const decoded = await decodeBroadcastAudio(encoded.stdout, 'wav', { timeoutMs: 10_000 });
+  assert.ok(decoded.length >= 44_100 * 4 * 0.9);
+  let sourcePeak = 0;
+  for (let offset = 0; offset < decoded.length; offset += 2) {
+    sourcePeak = Math.max(sourcePeak, Math.abs(decoded.readInt16LE(offset)));
+  }
+  assert.ok(sourcePeak > 1_000, 'decoded library master must contain a real audio signal');
+
+  const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
+  const app = express();
+  app.get('/stream', (req, res) => {
+    pipeline.attachHttpStream('witchhouse', req as unknown as Request, res as unknown as Response,
+      'wav', 'Decoded Library Master', 'WitchHouse');
+  });
+  const server = createServer(app);
+  let client: ClientRequest | undefined;
+  let response: IncomingMessage | undefined;
+  pipeline.start();
+  try {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    response = await new Promise<IncomingMessage>((resolve, reject) => {
+      client = httpGet({ host: '127.0.0.1', port: address.port, path: '/stream' }, resolve);
+      client.setTimeout(5_000, () => reject(new Error('Decoded master listener timed out')));
+      client.once('error', reject);
+    });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.headers['content-type'], 'audio/wav');
+
+    const received = new Promise<Buffer>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      const timer = setTimeout(() => reject(new Error('Decoded library PCM did not reach the listener')), 8_000);
+      response!.on('data', (chunk: Buffer) => {
+        chunks.push(Buffer.from(chunk));
+        size += chunk.length;
+        if (size >= 44 + 16_384) {
+          clearTimeout(timer);
+          resolve(Buffer.concat(chunks));
+        }
+      });
+      response!.once('error', (error) => { clearTimeout(timer); reject(error); });
+    });
+    assert.equal(pipeline.enqueueMusicPcm('witchhouse', decoded), true);
+    const streamBytes = await received;
+    assert.ok(streamBytes.length >= 44 + 16_384);
+    let outputPeak = 0;
+    for (let offset = 44; offset + 1 < streamBytes.length; offset += 2) {
+      outputPeak = Math.max(outputPeak, Math.abs(streamBytes.readInt16LE(offset)));
+    }
+    assert.ok(outputPeak > 100, 'listener stream must contain non-silent PCM after its WAV header');
+  } finally {
+    client?.destroy();
+    response?.destroy();
+    pipeline.stop();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
