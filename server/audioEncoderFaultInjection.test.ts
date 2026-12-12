@@ -70,14 +70,18 @@ for (const format of ['mp3', 'ogg'] as const) {
       if (format === 'ogg') {
         processes[0].emit('exit', 17, null);
         await waitFor(
-          () => pipeline.getDeliveryHealthMap?.() !== undefined,
-          'placeholder',
+          () => {
+            const station = pipeline.getOperationalStatus().stations.find((item) => item.stationId === 'witchhouse');
+            return station?.delivery?.oggEncoderFailureCount === 1
+              && station.delivery.oggEncoderRestartingListeners === 1;
+          },
+          'OGG exit should be recorded and a retry scheduled while its listener remains attached',
         );
       } else {
         processes[0].emit('error', new Error('injected FFmpeg spawn failure'));
         await waitFor(
           () => pipeline.getTelemetryMap().witchhouse.activeHttpListeners === 1
-            && pipeline.getOperationalStatus().stations[0]?.delivery?.mp3EncoderFailureCount === 1,
+            && pipeline.getOperationalStatus().stations.find((item) => item.stationId === 'witchhouse')?.delivery?.mp3EncoderFailureCount === 1,
           'MP3 process failure should be recorded while its listener remains attached',
         );
       }
