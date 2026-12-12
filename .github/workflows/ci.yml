@@ -55,6 +55,9 @@ jobs:
       - name: Firebase ID token verification tests
         run: bun run testFirebaseIdToken
 
+      - name: Firebase authentication middleware tests
+        run: bun run testFirebaseAuthMiddleware
+
       - name: Producer workflow tests
         run: bun run testProducerWorkflow
 
