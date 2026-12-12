@@ -3,7 +3,8 @@ import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createBroadcastRuntime } from './broadcastRuntime.ts';\nimport { ingestBroadcastMaster } from './broadcastLibraryIngest.ts';
+import { createBroadcastRuntime } from './broadcastRuntime.ts';
+import { ingestBroadcastMaster } from './broadcastLibraryIngest.ts';
 
 function options(dataDirectory: string) {
   return {
@@ -12,7 +13,7 @@ function options(dataDirectory: string) {
     authorizeStation: async (actorId: string, stationId: string) =>
       actorId === 'owner-01' && stationId === 'witchhouse',
     pipeline: {
-      enqueueMusicPcm: () => true,
+      enqueueMusicPcm: (_stationId: string, _pcm: Buffer) => true,
       isMusicQueueIdle: () => true,
       clearMusicQueue: () => undefined,
     },
@@ -52,7 +53,8 @@ test('authenticated ingest dependencies hand a durable master through the playba
   config.pipeline.enqueueMusicPcm = (_stationId: string, pcm: Buffer) => { pcmChunks.push(pcm); return true; };
   const runtime = createBroadcastRuntime(config);
   try {
-    await runtime.playbackService.start();
+    await runtime.store.initialize();
+    await runtime.queue.initialize();
     const wav = Buffer.alloc(16);
     wav.write('RIFF', 0, 'ascii');
     wav.write('WAVE', 8, 'ascii');
