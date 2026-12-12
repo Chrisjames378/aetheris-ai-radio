@@ -108,6 +108,8 @@ export async function processAudioBlob(
   try {
     const decoded = await context.decodeAudioData(await blob.arrayBuffer());
     if (decoded.duration > 600) throw new Error('Mobile-safe processing is limited to ten-minute tracks.');
+    const estimatedWavBytes = decoded.length * decoded.numberOfChannels * 2;
+    if (estimatedWavBytes > 100 * 1024 * 1024) throw new Error('The processed WAV would exceed the Music Library 100 MiB limit.');
     const channels = Array.from({ length: decoded.numberOfChannels }, (_, index) =>
       new Float32Array(decoded.getChannelData(index))
     );
