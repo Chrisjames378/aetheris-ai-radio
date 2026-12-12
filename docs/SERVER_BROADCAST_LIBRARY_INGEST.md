@@ -1,0 +1,35 @@
+# Server-side Music Library broadcast ingest
+
+## Implemented boundary
+
+`server/broadcastLibraryIngest.ts` provides a server-side ingest contract for transferring an approved master from a user's library into an explicitly authorized station:
+
+1. Validate bounded metadata, station identifier, audio size and duration.
+2. Require a trusted caller identity and an authorization adapter to confirm that identity may publish to the target station.
+3. Require `approved` or `on_air` status, explicit `broadcast` or `commercial` usage permission, and a rights confirmation attributed to the authenticated actor.
+4. Verify the audio file signature against the declared WAV, MP3 or OGG MIME type.
+5. Calculate a SHA-256 content digest and create a normalized asset/provenance manifest.
+6. Store the asset through an injected storage adapter.
+7. Hand the stored asset to an injected station queue adapter.
+8. If queue handoff fails, request deletion of the stored asset and return a typed failure.
+
+Limits: 25 MiB per asset, five minutes per track. Storage and station queue adapters are deliberately injected; the module has no ephemeral-memory or local-disk fallback.
+
+## Security and deployment gates still required
+
+This is a tested service boundary, not an enabled HTTP upload endpoint. Before exposing it to users:
+
+- Integrate the project's real authentication provider and verify tokens server-side. CORS and IP rate limiting are not authentication.
+- Implement owner/station authorization against a durable database with tenant isolation.
+- Implement object storage with private-by-default access, encryption, retention/deletion and lifecycle policy.
+- Implement a durable station queue with idempotency, bounded capacity and transactional or compensating handoff.
+- Add authenticated upload transport (streaming/multipart) with request-size limits, timeouts, rate limits and abuse protection; do not accept base64 audio in JSON.
+- Validate audio by decoding it in a resource-limited worker; header signatures alone do not prove that the entire file is safe or decodable.
+- Add audit events, operator review/withdrawal, provenance records and rights dispute handling.
+- Configure persistent storage and secrets only after explicit production approval.
+
+No public endpoint calls this module yet. The existing public radio pipeline continues to render its synthesized station audio; it does not yet stream uploaded Music Library masters to listeners.
+
+## Tests
+
+`bun run testBroadcastLibraryIngest` covers station authorization, explicit rights, MIME/signature matching, size and duration limits, storage failure, queue failure rollback, and supported audio signatures. These tests validate the adapter contract, not a live authentication provider or cloud storage integration.
