@@ -1158,6 +1158,50 @@ class StationStreamChannel {
     });
   }
 
+  public stop() {
+    if (this.mp3IdleTimer) {
+      clearTimeout(this.mp3IdleTimer);
+      this.mp3IdleTimer = null;
+    }
+
+    for (const client of this.wavClients) {
+      client.closed = true;
+      if (!client.res.destroyed && !client.res.writableEnded) client.res.end();
+    }
+    this.wavClients.clear();
+
+    for (const client of this.mp3Clients) {
+      client.closed = true;
+      if (!client.res.destroyed && !client.res.writableEnded) client.res.end();
+    }
+    this.mp3Clients.clear();
+
+    for (const client of this.oggClients) {
+      client.closed = true;
+      try {
+        if (client.proc.stdin.writable) client.proc.stdin.end();
+        if (!client.proc.killed) client.proc.kill('SIGTERM');
+      } catch {
+        // Ignore process teardown races.
+      }
+      if (!client.res.destroyed && !client.res.writableEnded) client.res.end();
+    }
+    this.oggClients.clear();
+
+    if (this.mp3Encoder) {
+      try {
+        if (this.mp3Encoder.stdin.writable) this.mp3Encoder.stdin.end();
+        if (!this.mp3Encoder.killed) this.mp3Encoder.kill('SIGTERM');
+      } catch {
+        // Ignore process teardown races.
+      }
+      this.mp3Encoder = null;
+    }
+
+    this.mp3FrameRing = [];
+    this.mp3FrameRingBytes = 0;
+  }
+
   public getHttpListenerCount(): number {
     return this.wavClients.size + this.mp3Clients.size + this.oggClients.size;
   }
@@ -1222,6 +1266,15 @@ export class AudioStreamPipeline {
     this.running = true;
     this.nextTickMs = Date.now();
     this.scheduleNextTick();
+  }
+
+  public stop() {
+    this.running = false;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    for (const channel of this.channels.values()) channel.stop();
   }
 
   private scheduleNextTick() {
