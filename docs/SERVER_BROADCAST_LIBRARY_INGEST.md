@@ -46,3 +46,8 @@ No public endpoint calls this module yet. The existing public radio pipeline con
 `server/firebaseAuthMiddleware.ts` now wraps the verified-token function as fail-closed Express middleware. It accepts only a Bearer authorization header, verifies the token, and places the resulting principal in `res.locals.firebasePrincipal`. It never trusts an actor ID from request JSON and returns a generic 401 response for invalid tokens without exposing verifier internals.
 
 The middleware is covered by `bun run testFirebaseAuthMiddleware` for valid tokens, missing/malformed authorization headers, rejected tokens and unexpected verifier errors. It is not mounted on an ingest route yet. The route remains gated until durable station authorization, private object storage and a durable queue adapter exist; no public upload endpoint is enabled.
+
+
+### Retry-safe rollback behavior
+
+The asset-store `put` contract returns `true` only when the current request created the object and `false` when it verified an identical pre-existing object. Queue handoff rollback may delete only an object created by that request. This prevents a failed duplicate retry from deleting an asset referenced by an earlier successful queue item. Store adapters must preserve this return contract.
