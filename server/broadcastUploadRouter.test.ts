@@ -14,6 +14,7 @@ function wav(): Buffer {
   bytes.write('WAVE', 8, 'ascii');
   return bytes;
 }
+function requestBody(bytes: Uint8Array): ArrayBuffer { return Uint8Array.from(bytes).buffer as ArrayBuffer; }
 async function withServer(handler: RequestHandler, run: (origin: string) => Promise<void>) {
   const app = express();
   app.use('/upload', handler);
@@ -68,7 +69,7 @@ test('upload route rejects missing bearer token before reading audio', async () 
   const fixture = route();
   await withServer(fixture.router, async (origin) => {
     const response = await fetch(`${origin}/upload/station-01/track-01`, {
-      method: 'POST', headers: metadata, body: fixture.bytes,
+      method: 'POST', headers: metadata, body: requestBody(fixture.bytes),
     });
     assert.equal(response.status, 401);
     assert.equal(fixture.queued, 0);
