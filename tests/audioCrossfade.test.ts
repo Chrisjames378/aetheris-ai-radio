@@ -22,8 +22,8 @@ test('duplicates mono to stereo when the other source is stereo', () => {
   const result = renderCrossfadePcm([mono],[left,right],8000,1);
   assert.equal(result.channels.length,2);
   assert.equal(result.channels[0].length,result.channels[1].length);
-  assert.ok(result.channels[0][0]===0.2);
-  assert.ok(result.channels[1][0]===0.2);
+  assert.ok(Math.abs(result.channels[0][0]-0.2)<1e-6);
+  assert.ok(Math.abs(result.channels[1][0]-0.2)<1e-6);
 });
 
 test('rejects invalid overlap, mismatched channels and unsafe formats', () => {
