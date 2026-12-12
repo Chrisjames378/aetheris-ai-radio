@@ -14,7 +14,8 @@
     "testMusicLibrary": "tsx --test tests/creatorTrackMetadata.test.ts tests/musicLibraryNoGeneration.test.ts && node scripts/test-music-library-browser.mjs",
     "testProductionBridge": "tsx --test tests/productionWorkflowBridge.test.ts",
     "testProducerWorkflow": "tsx --test server/producerWorkflow.test.ts",
-    "testAudioAnalysis": "tsx --test tests/audioAnalysis.test.ts"
+    "testAudioAnalysis": "tsx --test tests/audioAnalysis.test.ts",
+    "testAudioProcessing": "tsx --test tests/audioProcessing.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
