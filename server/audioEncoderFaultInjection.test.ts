@@ -88,6 +88,19 @@ for (const format of ['mp3', 'ogg'] as const) {
       }
       assert.equal(processes[0].killed, true);
       assert.equal(pipeline.getTelemetryMap().witchhouse.activeHttpListeners, 1);
+
+      await waitFor(
+        () => processes.length === 2,
+        `${format.toUpperCase()} encoder should actually restart after the scheduled backoff`,
+      );
+      const recovered = pipeline.getOperationalStatus().stations.find((item) => item.stationId === 'witchhouse');
+      assert.ok(recovered, 'station status should remain available after encoder restart');
+      assert.equal(
+        format === 'mp3' ? recovered.mp3EncoderActive : recovered.oggEncoderActive,
+        true,
+        `${format.toUpperCase()} encoder should be active after recovery`,
+      );
+      assert.equal(pipeline.getTelemetryMap().witchhouse.activeHttpListeners, 1);
     } finally {
       request?.destroy();
       response?.destroy();
