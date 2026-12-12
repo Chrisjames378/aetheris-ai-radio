@@ -66,3 +66,26 @@ test('service reports clean shutdown after workers drain', async () => {
   assert.ok(events.includes('supervisor-drain'));
   assert.equal(service.isRunning(), false);
 });
+
+
+test('shutdown during persistence initialization prevents workers starting later', async () => {
+  let releaseStore!: () => void;
+  const storeReady = new Promise<void>((resolve) => { releaseStore = resolve; });
+  let starts = 0;
+  const service = new BroadcastPlaybackService({
+    initializeAssetStore: async () => { await storeReady; },
+    initializeStationQueue: async () => undefined,
+    supervisor: {
+      start: () => { starts += 1; },
+      stop: () => undefined,
+      stopAndWait: async () => true,
+      isRunning: () => false,
+    },
+  });
+  const starting = service.start();
+  service.stop();
+  releaseStore();
+  await starting;
+  assert.equal(starts, 0);
+  assert.equal(service.isRunning(), false);
+});
