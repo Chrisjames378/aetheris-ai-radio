@@ -15,6 +15,7 @@
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@google/genai": "^3.6.1",
     "@tailwindcss/vite": "^4.3.3",
+    "@vercel/analytics": "^2.0.1",
     "@types/d3": "^7.4.3",
     "@types/three": "^0.187.0",
     "@types/topojson-client": "^3.1.5",

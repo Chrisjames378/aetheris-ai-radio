@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
+import { Analytics } from '@vercel/analytics/react';
 import { synthEngine } from './audio/HybridSynthEngine';
 import { AiDjConsoleModal } from './components/AiDjConsoleModal';
 import { CollectiveView } from './components/CollectiveView';
@@ -1321,6 +1322,7 @@ export default function App() {
           <span>512 Collaborative Models · Live Web Audio Synthesis</span>
         </div>
       </footer>
+      <Analytics />
       </div>
 
       {collective && (
