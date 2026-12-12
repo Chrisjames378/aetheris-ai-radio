@@ -3,8 +3,8 @@ import test from 'node:test';
 import { renderCrossfadePcm } from '../src/lib/audioCrossfade.ts';
 
 test('renders equal-power overlap and concatenates the non-overlap regions', () => {
-  const first = new Float32Array(32_000).fill(0.25);
-  const second = new Float32Array(32_000).fill(0.5);
+  const first = new Float32Array(32_000).fill(0.5);
+  const second = new Float32Array(32_000).fill(0.25);
   const result = renderCrossfadePcm([first],[second],8000,1);
   assert.equal(result.channels.length,1);
   assert.equal(result.channels[0].length,56_000);
