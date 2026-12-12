@@ -172,11 +172,11 @@ export interface ModelReasoningToken {
 
 export interface DecisionEvaluationInsights {
   modelUsed: string;
-  genreFitScore: number; // 0..1 normalized calibrated score from gemini-decision-1
-  headroomSafeProb: number; // 0.01..0.99 calibrated yes probability
-  spatialClarityProb?: number; // 0.01..0.99 calibrated 3D HRTF separation probability
+  genreFitScore: number; // 0..1 normalized score from the independent routed Gemini critic council
+  headroomSafeProb: number; // 0..1 model-estimated headroom safety score
+  spatialClarityProb?: number; // 0..1 model-estimated 3D HRTF separation score
   melodicCohesionScore?: number; // 0..1 normalized calibrated melodic/chord score
-  dynamicContrastProb?: number; // 0.01..0.99 calibrated rhythmic punch & dynamic range probability
+  dynamicContrastProb?: number; // 0..1 model-estimated rhythmic contrast score
   djMixReadinessScore?: number; // 0..1 normalized calibrated live radio/DJ blend readiness
   recommendedFocus: string;
   confidence: number;

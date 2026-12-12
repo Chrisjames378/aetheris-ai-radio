@@ -12,6 +12,7 @@ import {
 } from '../types/radio';
 import { CollectiveMoodMap } from './CollectiveMoodMap';
 import { StationSystemHealth } from './StationSystemHealth';
+import { apiUrl } from '../lib/apiClient';
 
 interface CollectiveViewProps {
   totalModels: number;
@@ -37,6 +38,32 @@ interface ModelsResponse {
   page: number;
   limit: number;
   items: HybridModel[];
+}
+
+interface AiRoutingTelemetry {
+  provider: string;
+  routingMode: string;
+  telemetryScope: string;
+  specialistLayer: { logicalAgents: number; note: string };
+  modelCouncil: { enabled: boolean; secondOpinionModel: string; policy: string };
+  tasks: {
+    task: string;
+    primary: string;
+    fallbacks: string[];
+    thinkingLevel: string;
+    rationale: string;
+  }[];
+  models: {
+    modelId: string;
+    attempts: number;
+    successes: number;
+    failures: number;
+    successRate: number | null;
+    averageLatencyMs: number | null;
+    lastSuccessAt: number | null;
+    cooldownUntil: number | null;
+    lastError: string | null;
+  }[];
 }
 
 const CLUSTERS: ('all' | ModelCluster)[] = [
@@ -77,6 +104,8 @@ export function CollectiveView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<ModelsResponse | null>(null);
+  const [aiTelemetry, setAiTelemetry] = useState<AiRoutingTelemetry | null>(null);
+  const [aiTelemetryError, setAiTelemetryError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -91,7 +120,7 @@ export function CollectiveView({
       limit: '36',
     });
 
-    fetch(`/api/models?${params.toString()}`)
+    fetch(apiUrl(`/api/models?${params.toString()}`))
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
@@ -115,6 +144,33 @@ export function CollectiveView({
     };
   }, [query, cluster, station, page]);
 
+  useEffect(() => {
+    let cancelled = false;
+    const loadAiTelemetry = async () => {
+      try {
+        const response = await fetch(apiUrl('/api/ai/models/status'), { cache: 'no-store' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const json = (await response.json()) as AiRoutingTelemetry;
+        if (!cancelled) {
+          setAiTelemetry(json);
+          setAiTelemetryError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setAiTelemetryError(
+            err instanceof Error ? err.message : 'AI runtime telemetry is unavailable.'
+          );
+        }
+      }
+    };
+    void loadAiTelemetry();
+    const timer = window.setInterval(() => void loadAiTelemetry(), 12000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
 
   return (
@@ -134,15 +190,126 @@ export function CollectiveView({
         wsHealth={wsHealth}
       />
 
+      <section
+        aria-label="Live AI model routing and provider telemetry"
+        className="space-y-4 rounded-lg border border-amber-500/20 bg-[#111419]/90 p-5 backdrop-blur-[2px]"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-[#F1F3F5]">
+              Runtime AI Model Router
+            </h2>
+            <p className="mt-1 text-xs text-[#9CA3AF]">
+              Capability-routed Gemini inference, independent critique, fallback and runtime health.
+            </p>
+          </div>
+          <span className="rounded border border-emerald-500/25 bg-emerald-500/10 px-2 py-1 font-mono text-[10px] text-emerald-300">
+            {aiTelemetry ? 'Live telemetry' : 'Connecting'}
+          </span>
+        </div>
+
+        {aiTelemetryError && (
+          <p className="text-xs text-amber-300">
+            Runtime telemetry unavailable: {aiTelemetryError}. API routing can still work when the Fly backend is configured.
+          </p>
+        )}
+
+        {aiTelemetry && (
+          <>
+            <div className="rounded border border-white/8 bg-[#0B0D11] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[#F1F3F5]">
+                  {aiTelemetry.specialistLayer.logicalAgents} logical specialist roles
+                </span>
+                <span className="font-mono text-[#9CA3AF]">{aiTelemetry.provider}</span>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-[#8B949E]">
+                {aiTelemetry.specialistLayer.note}
+              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="font-semibold text-[#D1D5DB]">Independent model council</span>
+                <span className={aiTelemetry.modelCouncil.enabled ? 'text-emerald-300' : 'text-[#8B949E]'}>
+                  {aiTelemetry.modelCouncil.enabled ? 'Enabled' : 'Disabled'}
+                </span>
+                {aiTelemetry.modelCouncil.enabled && (
+                  <span className="font-mono text-cyan-300">Second opinion: {aiTelemetry.modelCouncil.secondOpinionModel}</span>
+                )}
+              </div>
+              <p className="mt-1 text-[10px] leading-relaxed text-[#6E7781]">
+                {aiTelemetry.modelCouncil.policy}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-5">
+              {aiTelemetry.tasks.map((task) => (
+                <div key={task.task} className="min-w-0 rounded border border-white/8 bg-[#0B0D11] p-3">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-[#8B949E]">
+                    {task.task.replaceAll('_', ' ')}
+                  </div>
+                  <div className="mt-2 break-all font-mono text-xs font-semibold text-amber-300">
+                    {task.primary}
+                  </div>
+                  <div className="mt-1 text-[10px] text-[#9CA3AF]">
+                    {task.thinkingLevel.toUpperCase()} thinking
+                  </div>
+                  <div className="mt-2 text-[10px] leading-relaxed text-[#6E7781]">
+                    Fallbacks: {task.fallbacks.join(' → ')}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="overflow-x-auto rounded border border-white/8">
+              <table className="w-full border-collapse text-left text-[11px]">
+                <thead className="bg-[#0B0D11] text-[#8B949E]">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">Runtime model</th>
+                    <th className="px-3 py-2 font-medium text-right">Requests</th>
+                    <th className="px-3 py-2 font-medium text-right">Success</th>
+                    <th className="px-3 py-2 font-medium text-right">Avg latency</th>
+                    <th className="px-3 py-2 font-medium">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/6">
+                  {aiTelemetry.models.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-3 text-[#8B949E]">
+                        No model requests recorded in this server session yet.
+                      </td>
+                    </tr>
+                  ) : aiTelemetry.models.map((model) => (
+                    <tr key={model.modelId}>
+                      <td className="px-3 py-2 font-mono text-[#D1D5DB]">{model.modelId}</td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums text-[#D1D5DB]">{model.attempts}</td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums text-emerald-300">
+                        {model.successRate === null ? '—' : `${Math.round(model.successRate * 100)}%`}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums text-[#D1D5DB]">
+                        {model.averageLatencyMs === null ? '—' : `${model.averageLatencyMs} ms`}
+                      </td>
+                      <td className="px-3 py-2 text-[#9CA3AF]">
+                        {model.cooldownUntil ? 'Cooldown' : model.lastSuccessAt ? 'Responding' : model.lastError ? 'Failed' : 'Attempted'}
+                        {model.lastError && <div className="max-w-[220px] truncate text-[10px] text-rose-300">{model.lastError}</div>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="text-[10px] text-[#6E7781]">{aiTelemetry.routingMode} · {aiTelemetry.telemetryScope}</p>
+          </>
+        )}
+      </section>
+
       <div className="flex flex-col justify-between gap-4 rounded-lg border border-white/8 bg-[#111419]/88 backdrop-blur-[2px] p-6 lg:flex-row lg:items-end">
         <div>
           <h1 className="font-display text-2xl font-semibold text-[#F1F3F5]">
-            512-Model Hybrid Collective
+            512-Agent Specialist Collective
           </h1>
           <p className="mt-1 text-sm text-[#9CA3AF]">
-            Directory of {totalModels} specialized synthesis, harmonic, rhythmic,
-            broadcast, and mastering models converging under Superintendent
-            coordination.
+            Directory of {totalModels} logical specialist roles across synthesis, harmony,
+            rhythm, broadcast, and mastering. Runtime inference is routed across real
+            Gemini models rather than 512 separate hosted model instances.
           </p>
         </div>
 

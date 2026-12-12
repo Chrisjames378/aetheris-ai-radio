@@ -32,6 +32,16 @@ import {
   sanitizeStemSpatial,
 } from '../src/audio/spatialConfig.ts';
 import { SwarmSuperintendent } from './swarmSuperintendent.ts';
+import {
+  AiTask,
+  coolDownModel,
+  getAiModelTelemetry,
+  getModelRoute,
+  getModelCandidates,
+  isModelTemporarilyUnavailable,
+  recordModelAttempt,
+  resolveThinkingLevel,
+} from './modelRouter.ts';
 
 let cachedApiKey = '';
 let cachedDefaultAi: GoogleGenAI | null = null;
@@ -84,7 +94,7 @@ function cosineSimilarity(a: number[], b: number[]): number {
   return denom > 0 ? dot / denom : 0;
 }
 
-let hydrogenQuotaBlockedUntil = 0;
+
 
 export interface ParsedGeminiError {
   statusCode: number;
@@ -228,135 +238,152 @@ async function createInteractionJsonWithFallback(
   ai: GoogleGenAI,
   input: string,
   config: {
+    task?: AiTask;
+    preferredModel?: string;
     systemInstruction?: string;
     responseSchema: Record<string, unknown>;
     previousInteractionId?: string;
-    thinkingLevel?: 'low' | 'medium' | 'high' | 'xhigh';
+    thinkingLevel?: 'low' | 'medium' | 'high' | 'xhigh' | 'minimal';
   }
 ): Promise<InteractionJsonResult> {
-  const now = Date.now();
-  const tryHydrogenFirst = now >= hydrogenQuotaBlockedUntil;
-  const thinkingLevel = config.thinkingLevel ?? 'xhigh';
+  const task = config.task ?? 'composition';
+  const route = getModelRoute(task);
+  const requestedThinking = config.thinkingLevel ?? route.thinkingLevel;
+  const modelCandidates = getModelCandidates(task, config.preferredModel);
+  let lastError: unknown = null;
 
-  const invokeInteraction = async (
-    model: string,
-    useThinking: 'low' | 'medium' | 'high' | 'xhigh' | 'minimal',
-    prevId?: string
-  ) => {
-    return ai.interactions.create({
-      model,
-      input,
-      ...(config.systemInstruction ? { system_instruction: config.systemInstruction } : {}),
-      ...(prevId ? { previous_interaction_id: prevId } : {}),
-      response_format: config.responseSchema,
-      generation_config: {
-        max_output_tokens: 65536,
-        thinking_level: useThinking as 'low' | 'medium' | 'high' | 'minimal',
-      },
-    });
-  };
+  for (const model of modelCandidates) {
+    const modelThinking = resolveThinkingLevel(model, requestedThinking);
+    const maxOutputTokens =
+      model.includes('gemini-4-carbon') || model.includes('gemini-4-argon')
+        ? 32768
+        : 65536;
+    const invokeInteraction = (previousId?: string) =>
+      ai.interactions.create({
+        model,
+        input,
+        ...(config.systemInstruction ? { system_instruction: config.systemInstruction } : {}),
+        ...(previousId ? { previous_interaction_id: previousId } : {}),
+        response_format: config.responseSchema,
+        generation_config: {
+          max_output_tokens: maxOutputTokens,
+          thinking_level: modelThinking as 'low' | 'medium' | 'high' | 'minimal',
+        },
+      });
 
-  if (tryHydrogenFirst) {
-    try {
-      const interaction = await invokeInteraction(
-        'gemini-4-hydrogen',
-        thinkingLevel,
-        config.previousInteractionId
-      );
-      const extracted = extractInteractionOutput(interaction as never);
-      return {
-        ...extracted,
-        interactionId: interaction.id,
-        modelUsed: 'gemini-4-hydrogen',
-        thinkingLevelUsed: thinkingLevel,
-      };
-    } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : String(err || '');
-      // If xhigh is rejected by upstream endpoint, gracefully step down to high
-      if (
-        thinkingLevel === 'xhigh' &&
-        (rawMsg.includes('400') ||
-          rawMsg.includes('INVALID_ARGUMENT') ||
-          rawMsg.toLowerCase().includes('thinking'))
-      ) {
+    const telemetry = getAiModelTelemetry().models.find((entry) => entry.modelId === model);
+    if (telemetry?.cooldownUntil) continue;
+
+    let usedPreviousId = Boolean(config.previousInteractionId && model === route.primary);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const startedAt = Date.now();
+      try {
+        let interaction;
         try {
-          const retryHigh = await invokeInteraction(
-            'gemini-4-hydrogen',
-            'high',
-            config.previousInteractionId
+          interaction = await invokeInteraction(
+            usedPreviousId ? config.previousInteractionId : undefined
           );
-          const extracted = extractInteractionOutput(retryHigh as never);
-          return {
-            ...extracted,
-            interactionId: retryHigh.id,
-            modelUsed: 'gemini-4-hydrogen',
-            thinkingLevelUsed: 'high',
-          };
-        } catch {
-          // Fall through to normal error handling
-        }
-      }
-
-      // If previous_interaction_id expired or is invalid, retry once without chaining
-      if (
-        config.previousInteractionId &&
-        (rawMsg.includes('404') ||
-          rawMsg.includes('NOT_FOUND') ||
-          rawMsg.toLowerCase().includes('previous_interaction'))
-      ) {
-        try {
-          const retryFresh = await invokeInteraction('gemini-4-hydrogen', 'high');
-          const extracted = extractInteractionOutput(retryFresh as never);
-          return {
-            ...extracted,
-            interactionId: retryFresh.id,
-            modelUsed: 'gemini-4-hydrogen',
-            thinkingLevelUsed: 'high',
-          };
-        } catch (retryErr) {
-          const parsedRetry = parseGeminiError(retryErr);
-          if (!parsedRetry.isQuotaExhausted && !parsedRetry.isTransientUnavailable) {
-            throw retryErr;
+        } catch (firstError) {
+          const message = firstError instanceof Error ? firstError.message : String(firstError);
+          if (usedPreviousId && /previous_interaction|interaction.*(expired|not found)/i.test(message)) {
+            usedPreviousId = false;
+            interaction = await invokeInteraction();
+          } else {
+            throw firstError;
           }
         }
-      }
 
-      const parsed = parseGeminiError(err);
-      if (!parsed.isQuotaExhausted && !parsed.isTransientUnavailable) {
+        recordModelAttempt(model, task, 'success', Date.now() - startedAt);
+        return {
+          ...extractInteractionOutput(interaction as never),
+          interactionId: interaction.id,
+          modelUsed: model,
+          thinkingLevelUsed: modelThinking,
+        };
+      } catch (err) {
+        lastError = err;
+        recordModelAttempt(model, task, 'failure', Date.now() - startedAt, parseGeminiError(err).message);
+        const parsed = parseGeminiError(err);
+        const modelMissing = isModelTemporarilyUnavailable(err);
+
+        if (parsed.isQuotaExhausted) {
+          const cooldownMs = Math.min(
+            60 * 60 * 1000,
+            Math.max(5 * 60 * 1000, parsed.retryAfterMs ?? 15 * 60 * 1000)
+          );
+          coolDownModel(model, cooldownMs, 'Quota exhausted; temporarily routing to fallback model.');
+          console.warn(`[AI router] ${task}: ${model} quota exhausted; trying next model.`);
+          break;
+        }
+
+        if (parsed.isTransientUnavailable) {
+          coolDownModel(model, 90 * 1000, 'Temporary provider/model outage.');
+          if (attempt === 0) {
+            await sleep(500);
+            continue;
+          }
+          console.warn(`[AI router] ${task}: ${model} unavailable; trying next model.`);
+          break;
+        }
+
+        if (modelMissing) {
+          coolDownModel(model, 30 * 60 * 1000, 'Model unavailable or not enabled for this API project.');
+          console.warn(`[AI router] ${task}: ${model} is unavailable; trying next model.`);
+          break;
+        }
+
+        const rawMessage = err instanceof Error ? err.message : String(err);
+        if (
+          attempt === 0 &&
+          /thinking.?level|thinking level/i.test(rawMessage) &&
+          modelThinking !== 'high'
+        ) {
+          const retryStartedAt = Date.now();
+          try {
+            const retry = await ai.interactions.create({
+              model,
+              input,
+              ...(config.systemInstruction ? { system_instruction: config.systemInstruction } : {}),
+              response_format: config.responseSchema,
+              generation_config: {
+                max_output_tokens: maxOutputTokens,
+                thinking_level: 'high',
+              },
+            });
+            recordModelAttempt(model, task, 'success', Date.now() - retryStartedAt);
+            return {
+              ...extractInteractionOutput(retry as never),
+              interactionId: retry.id,
+              modelUsed: model,
+              thinkingLevelUsed: 'high',
+            };
+          } catch (retryError) {
+            lastError = retryError;
+            const retryParsed = parseGeminiError(retryError);
+            recordModelAttempt(model, task, 'failure', Date.now() - retryStartedAt, retryParsed.message);
+            if (retryParsed.isQuotaExhausted || retryParsed.isTransientUnavailable ||
+                isModelTemporarilyUnavailable(retryError)) {
+              coolDownModel(model, retryParsed.isQuotaExhausted ? 15 * 60 * 1000 : 90 * 1000, retryParsed.message);
+              break;
+            }
+            throw retryError;
+          }
+        }
+
         throw err;
       }
-      if (parsed.isQuotaExhausted) {
-        hydrogenQuotaBlockedUntil =
-          Date.now() + Math.min(3600000, Math.max(300000, parsed.retryAfterMs ?? 900000));
-        console.warn('gemini-4-hydrogen quota reached; falling back to gemini-3.5-flash-lite.');
-      } else {
-        hydrogenQuotaBlockedUntil = Date.now() + 120000;
-        console.warn('gemini-4-hydrogen temporarily unavailable (503); routing to gemini-3.5-flash-lite.');
-      }
     }
   }
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const interaction = await invokeInteraction('gemini-3.5-flash-lite', 'minimal');
-      const extracted = extractInteractionOutput(interaction as never);
-      return {
-        ...extracted,
-        interactionId: interaction.id,
-        modelUsed: 'gemini-3.5-flash-lite',
-        thinkingLevelUsed: 'minimal',
-      };
-    } catch (err) {
-      const parsed = parseGeminiError(err);
-      if (attempt === 0 && parsed.isTransientUnavailable) {
-        await sleep(900);
-        continue;
-      }
-      throw err;
-    }
+  if (lastError) {
+    const parsed = parseGeminiError(lastError);
+    throw new Error(
+      `All configured AI models failed for task "${task}". Last provider response: ${parsed.message}`
+    );
   }
-
-  throw new Error('Gemini model temporarily unavailable after fallback retry.');
+  throw new Error(
+    `No AI model is currently available for task "${task}". Check model access, quota and Gemini API configuration.`
+  );
 }
 
 const GENRE_SPEC: Record<
@@ -638,7 +665,7 @@ async function retrieveSemanticMemoryMatches(
 }
 
 async function evaluatePatchWithDecisionsApi(
-  v1betaAi: GoogleGenAI,
+  ai: GoogleGenAI,
   station: StationState,
   patch: SynthPatch,
   spec: { bpmRange: [number, number]; swingRange: [number, number]; aesthetic: string }
@@ -681,113 +708,108 @@ async function evaluatePatchWithDecisionsApi(
     },
   };
 
-  const criteria = [
-    'Off-genre: BPM, swing, or rhythmic density clashes with target electronic subgenre.',
-    'Playable: usable timbre, though harmonic density or groove is generic.',
-    'Strong fit: authentic tempo, spectral balance, and phrasing for this station.',
-    'Signature fit: cohesive bass/lead interplay, rich atmosphere, and distinct character.',
-  ];
+  const prompt = `Evaluate this radio SynthPatch as an independent audio-production critic.
+Return numeric scores from 0.0 to 1.0, not percentages.
+Assess genre fit against the supplied style and BPM/swing ranges; melodic cohesion across bass, lead and pads; DJ-mix readiness; clipping/headroom safety; 3D spatial separation; and rhythmic dynamic contrast.
+Choose exactly one next focus from: harmonic_depth, rhythmic_pocket, spatial_width, timbral_drive.
+Be conservative: do not claim measured audio properties from metadata alone. Estimate risks from the patch parameters and explicitly treat these as model assessments rather than physical measurements.
+Input:
+${JSON.stringify(payload)}`;
 
-  const cohesionCriteria = [
-    'Sparse or clashing harmonic voicings with disconnected bass and lead motion.',
-    'Basic harmonic foundation with limited pad voice movement.',
-    'Well-balanced bass anchor, chord progression, and melodic lead contour.',
-    'Deeply expressive modal voice-leading and interlocking bass/lead counterpoint.',
-  ];
-
-  const djMixCriteria = [
-    'Difficult to mix: chaotic tempo/levels, weak sub foundation, or abrupt texture.',
-    'Mixable draft: steady tempo but flat automation or narrow stereo contrast.',
-    'Broadcast-ready: clean sub anchor, smooth 4-bar motion, and clear phrasing cues.',
-    'Headline club/radio blend: cohesive energy arc, wavetable/LFO life, and effortless transitions.',
-  ];
+  const responseSchema = {
+    type: Type.OBJECT,
+    properties: {
+      genreFitScore: { type: Type.NUMBER },
+      headroomSafeProb: { type: Type.NUMBER },
+      spatialClarityProb: { type: Type.NUMBER },
+      melodicCohesionScore: { type: Type.NUMBER },
+      dynamicContrastProb: { type: Type.NUMBER },
+      djMixReadinessScore: { type: Type.NUMBER },
+      recommendedFocus: { type: Type.STRING },
+      confidence: { type: Type.NUMBER },
+    },
+    required: [
+      'genreFitScore',
+      'headroomSafeProb',
+      'spatialClarityProb',
+      'melodicCohesionScore',
+      'dynamicContrastProb',
+      'djMixReadinessScore',
+      'recommendedFocus',
+      'confidence',
+    ],
+  };
 
   try {
-    const result = await v1betaAi.decisions.create({
-      model: 'gemini-decision-1',
-      input: [{ type: 'text', text: JSON.stringify(payload) }],
-      questions: {
-        genre_fit: {
-          type: 'score',
-          instructions:
-            'Rate how authentically `patch` matches `genreAesthetic`, `targetBpmRange`, and `targetSwingRange`.',
-          criteria,
-        },
-        melodic_cohesion: {
-          type: 'score',
-          instructions:
-            'Evaluate harmonic and melodic interplay across `activeBassNotes`, `activeLeadNotes`, `padChordCount`, and `detuneCents`.',
-          criteria: cohesionCriteria,
-        },
-        dj_mix_readiness: {
-          type: 'score',
-          instructions:
-            'Rate how ready `patch` is for autonomous AI DJ radio mixing given `bpm`, `subLevel`, `wavetableIndex`, `activeLfoRoutes`, `automationLanes`, and `reverbMix`.',
-          criteria: djMixCriteria,
-        },
-        headroom_safe: {
-          type: 'noul',
-          instructions:
-            'Does `patch` avoid harsh clipping or sub-bass muddiness given `subLevel`, `drive`, `reverbMix`, `filterCutoffHz`, and `filterResonance`?',
-          criteria: {
-            true_description:
-              'Balanced levels with controlled drive, moderate resonance, and clean low-end headroom.',
-            false_description:
-              'Excessive simultaneous drive, resonance, and reverb likely causing mud or distortion.',
-          },
-        },
-        spatial_clarity: {
-          type: 'noul',
-          instructions:
-            'Does `spatial` maintain center-focused low-end (`drums`, `bass`) while giving `lead` and `pad` clear 3D HRTF stereo depth?',
-          criteria: {
-            true_description:
-              'Drums/bass stay centered and grounded while lead/pad occupy distinct 3D stereo coordinates.',
-            false_description:
-              'Drums/bass drift too far off-center or all stems collapse into the exact same point.',
-          },
-        },
-        dynamic_contrast: {
-          type: 'noul',
-          instructions:
-            'Does `patch` deliver strong rhythmic transient contrast across `activeKickSteps`, `activeSnareSteps`, `activeHatSteps`, and `lfoDepth` without overcrowding every 16th step?',
-          criteria: {
-            true_description:
-              'Groove breathes with punchy kick/snare pockets, articulate hi-hats, and dynamic filter sweep room.',
-            false_description:
-              'Over-dense or flat step pattern with weak rhythmic contrast or stifled filter movement.',
-          },
-        },
-        next_focus: {
-          type: 'choice',
-          instructions:
-            'Which synthesis dimension offers the highest acoustic gain for the next evolutionary cycle?',
-          criteria: {
-            harmonic_depth: 'Evolve chord voicings, lead intervals, or melodic contour.',
-            rhythmic_pocket: 'Refine kick/snare/hat syncopation, swing, and groove density.',
-            spatial_width: 'Enhance 3D panning motion, stereo detune, or reverb/delay space.',
-            timbral_drive: 'Adjust filter cutoff sweeps, wavetable index, or LFO modulation.',
-          },
-        },
-      },
-    });
+    const councilEnabled = process.env.AETHERIS_AI_COUNCIL_ENABLED === 'true';
+    const secondModel = process.env.AETHERIS_AI_COUNCIL_MODEL?.trim() || 'gemini-4-argon';
+    const requests = [
+      createInteractionJsonWithFallback(ai, prompt, {
+        task: 'evaluation',
+        thinkingLevel: 'medium',
+        responseSchema,
+      }),
+    ];
 
-    const genreFit = result.answers?.genre_fit;
-    const melodicCohesion = result.answers?.melodic_cohesion;
-    const djMixReadiness = result.answers?.dj_mix_readiness;
-    const headroomSafe = result.answers?.headroom_safe;
-    const spatialClarity = result.answers?.spatial_clarity;
-    const dynamicContrast = result.answers?.dynamic_contrast;
-    const nextFocus = result.answers?.next_focus;
-
-    if (
-      genreFit?.type !== 'score' ||
-      headroomSafe?.type !== 'noul' ||
-      nextFocus?.type !== 'choice'
-    ) {
-      return undefined;
+    // Run a genuinely independent second model in parallel. Each model call
+    // is tracked separately and has its own quota/outage fallback chain.
+    if (councilEnabled && secondModel !== getModelRoute('evaluation').primary) {
+      requests.push(
+        createInteractionJsonWithFallback(ai, prompt, {
+          task: 'evaluation',
+          preferredModel: secondModel,
+          thinkingLevel: 'medium',
+          responseSchema,
+        })
+      );
     }
 
+    const settled = await Promise.allSettled(requests);
+    const successful = settled
+      .filter((entry): entry is PromiseFulfilledResult<InteractionJsonResult> => entry.status === 'fulfilled')
+      .map((entry) => entry.value)
+      .filter((entry) => Boolean(entry.rawText));
+
+    if (successful.length === 0) {
+      const failed = settled.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+      throw failed?.reason ?? new Error('No AI critic returned a structured assessment.');
+    }
+
+    const assessments = successful.flatMap((result) => {
+      try {
+        return [JSON.parse(result.rawText) as Record<string, unknown>];
+      } catch {
+        console.warn(`[AI council] Ignoring invalid structured response from ${result.modelUsed}.`);
+        return [];
+      }
+    });
+    if (assessments.length === 0) {
+      throw new Error('AI critic responses did not contain valid structured JSON.');
+    }
+    const scoreKeys = [
+      'genreFitScore',
+      'headroomSafeProb',
+      'spatialClarityProb',
+      'melodicCohesionScore',
+      'dynamicContrastProb',
+      'djMixReadinessScore',
+      'confidence',
+    ];
+    const score = (key: string, fallback = 0.5) => {
+      const values = assessments
+        .map((assessment) => Number(assessment[key]))
+        .filter((value) => Number.isFinite(value))
+        .map((value) => clamp(value, 0, 1));
+      if (values.length === 0) return fallback;
+      return Number((values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(3));
+    };
+
+    const focusVotes = new Map<string, number>();
+    for (const assessment of assessments) {
+      const focus = String(assessment.recommendedFocus ?? 'timbral_drive');
+      focusVotes.set(focus, (focusVotes.get(focus) ?? 0) + 1);
+    }
+    const focus = [...focusVotes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'timbral_drive';
     const focusLabels: Record<string, string> = {
       harmonic_depth: 'Harmonic Depth',
       rhythmic_pocket: 'Rhythmic Pocket',
@@ -795,49 +817,42 @@ async function evaluatePatchWithDecisionsApi(
       timbral_drive: 'Timbral & Wavetable Motion',
     };
 
-    const melodicScore =
-      melodicCohesion?.type === 'score'
-        ? Number((melodicCohesion.score / (cohesionCriteria.length - 1)).toFixed(3))
-        : undefined;
-    const djMixScore =
-      djMixReadiness?.type === 'score'
-        ? Number((djMixReadiness.score / (djMixCriteria.length - 1)).toFixed(3))
-        : undefined;
-    const spatialProb =
-      spatialClarity?.type === 'noul'
-        ? Number(spatialClarity.noul.toFixed(3))
-        : undefined;
-    const dynamicProb =
-      dynamicContrast?.type === 'noul'
-        ? Number(dynamicContrast.noul.toFixed(3))
-        : undefined;
-
-    const confidences = [
-      genreFit.confidence,
-      headroomSafe.confidence,
-      nextFocus.confidence,
-      melodicCohesion?.type === 'score' ? melodicCohesion.confidence : undefined,
-      djMixReadiness?.type === 'score' ? djMixReadiness.confidence : undefined,
-      dynamicContrast?.type === 'noul' ? dynamicContrast.confidence : undefined,
-    ].filter((c): c is number => typeof c === 'number');
+    let disagreement = 0;
+    if (assessments.length > 1) {
+      const deviations: number[] = [];
+      for (const key of scoreKeys) {
+        const values = assessments
+          .map((assessment) => Number(assessment[key]))
+          .filter((value) => Number.isFinite(value));
+        if (values.length > 1) {
+          deviations.push(Math.max(...values) - Math.min(...values));
+        }
+      }
+      disagreement = deviations.length
+        ? deviations.reduce((sum, value) => sum + value, 0) / deviations.length
+        : 0;
+    }
+    const councilAgreement = Number(clamp(1 - disagreement, 0, 1).toFixed(3));
+    const calibratedConfidence = Number(
+      clamp(score('confidence') * (0.8 + councilAgreement * 0.2), 0, 1).toFixed(3)
+    );
+    const modelNames = [...new Set(successful.map((result) => result.modelUsed))];
 
     return {
-      modelUsed: 'gemini-decision-1',
-      genreFitScore: Number((genreFit.score / (criteria.length - 1)).toFixed(3)),
-      headroomSafeProb: Number(headroomSafe.noul.toFixed(3)),
-      ...(spatialProb !== undefined ? { spatialClarityProb: spatialProb } : {}),
-      ...(melodicScore !== undefined ? { melodicCohesionScore: melodicScore } : {}),
-      ...(dynamicProb !== undefined ? { dynamicContrastProb: dynamicProb } : {}),
-      ...(djMixScore !== undefined ? { djMixReadinessScore: djMixScore } : {}),
-      recommendedFocus: focusLabels[nextFocus.choice] ?? nextFocus.choice,
-      confidence: Number(
-        (
-          confidences.reduce((sum, c) => sum + c, 0) / Math.max(1, confidences.length)
-        ).toFixed(3)
-      ),
+      modelUsed: modelNames.length > 1
+        ? `${modelNames.join(' + ')} (${modelNames.length}-model council)`
+        : modelNames[0],
+      genreFitScore: score('genreFitScore'),
+      headroomSafeProb: score('headroomSafeProb'),
+      spatialClarityProb: score('spatialClarityProb'),
+      melodicCohesionScore: score('melodicCohesionScore'),
+      dynamicContrastProb: score('dynamicContrastProb'),
+      djMixReadinessScore: score('djMixReadinessScore'),
+      recommendedFocus: focusLabels[focus] ?? focusLabels.timbral_drive,
+      confidence: calibratedConfidence,
     };
   } catch (err) {
-    console.warn('Decisions API evaluation skipped:', parseGeminiError(err).message);
+    console.warn('Model-based patch evaluation skipped:', parseGeminiError(err).message);
     return undefined;
   }
 }
@@ -872,7 +887,7 @@ export async function runSuperintendentCycle(
   consensusThreshold = 0.78,
   reactionSummary?: string
 ): Promise<SuperintendentCycleResult> {
-  const { ai, v1betaAi } = getGeminiClients();
+  const { ai } = getGeminiClients();
   const spec = resolveStationSpec(station);
   const [hostA, hostB] = station.hosts;
   const previousInteractionId = swarm.getPreviousInteractionId(station.id);
@@ -970,9 +985,10 @@ Generate a complete collaborative multi-cluster track production where all 6 spe
     ai,
     userPrompt,
     {
+      task: 'composition',
       systemInstruction,
       previousInteractionId,
-      thinkingLevel: 'xhigh',
+      thinkingLevel: 'high',
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -1407,7 +1423,7 @@ Generate a complete collaborative multi-cluster track production where all 6 spe
 
   let finalPatch = patch;
   let decisionEvaluation = await evaluatePatchWithDecisionsApi(
-    v1betaAi,
+    ai,
     station,
     finalPatch,
     spec
@@ -1475,6 +1491,7 @@ Resolve cluster dissent by refining mix balance, filter headroom, wavetable harm
         ai,
         refinePrompt,
         {
+          task: 'refinement',
           previousInteractionId: activeInteractionId,
           thinkingLevel: 'high',
           responseSchema: {
@@ -1631,7 +1648,7 @@ Resolve cluster dissent by refining mix balance, filter headroom, wavetable harm
         synergyBoost: 0.11,
       });
 
-      const reEval = await evaluatePatchWithDecisionsApi(v1betaAi, station, finalPatch, spec);
+      const reEval = await evaluatePatchWithDecisionsApi(ai, station, finalPatch, spec);
       if (reEval) {
         decisionEvaluation = reEval;
       }
@@ -1812,6 +1829,7 @@ export async function generateHostDialogueOnly(
 A listener just wrote in live: "${listenerPrompt}"
 Respond on air with 2 to 3 natural, sharp, engaging conversational lines (under 65 words total) discussing the listener's topic and connecting it to the live music atmosphere.`,
     {
+      task: 'broadcast',
       thinkingLevel: 'low',
       responseSchema: {
         type: Type.OBJECT,
@@ -1880,7 +1898,7 @@ export async function synthesizeRadioDialogueAudio(
 
   try {
     const response = await ttsAi.models.generateContent({
-      model: 'gemini-3.8-flash-tts',
+      model: process.env.AETHERIS_TTS_MODEL?.trim() || 'gemini-3.8-flash-tts',
       contents: [
         {
           role: 'user',
@@ -1926,65 +1944,18 @@ export async function synthesizeRadioDialogueAudio(
       return null;
     }
     console.warn(
-      `v1beta generateContent TTS failed on ${station.id}, retrying via Interactions API:`,
+      `v1beta generateContent TTS failed on ${station.id}, falling back to Gemini Flash-Lite TTS:`,
       parsedErr.message
     );
   }
 
-  // Fallback 1: v1beta Interactions API multi-speaker TTS
-  try {
-    const interaction = await ttsAi.interactions.create({
-      model: 'gemini-3.8-flash-tts',
-      input: lines.map((line) => {
-        const host = line.speaker === hostA.name ? hostA : hostB;
-        return {
-          type: 'text' as const,
-          text: `${host.name}: ${line.text}`,
-          annotations: [
-            {
-              type: 'speech_metadata' as const,
-              speaker: host.name,
-              style: host.voiceStyle,
-            },
-          ],
-        };
-      }),
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: {
-          speakers: [
-            {
-              speaker: hostA.name,
-              voice: hostA.voiceName,
-            },
-            {
-              speaker: hostB.name,
-              voice: hostB.voiceName,
-            },
-          ],
-        },
-      },
-    });
-
-    const audio = interaction.output_audio;
-    if (audio?.data) {
-      return {
-        audioBase64: audio.data,
-        audioMimeType: audio.mime_type || 'audio/wav',
-      };
-    }
-  } catch (fallbackErr) {
-    console.warn(
-      `Interactions TTS fallback failed on ${station.id}, attempting gemini-3.8-flash-lite-tts:`,
-      parseGeminiError(fallbackErr).message
-    );
-  }
-
-  // Fallback 2: low-latency single-host readout via gemini-3.8-flash-lite-tts
+  // Gemini TTS is a GenerateContent-only model family (not Interactions API).
+  // Fall through directly to the documented Flash-Lite GenerateContent model.
+  // Fallback: low-latency single-host readout via gemini-3.8-flash-lite-tts
   try {
     const combinedTranscript = lines.map((l) => l.text).join(' ');
     const liteResponse = await ttsAi.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
+      model: process.env.AETHERIS_TTS_FALLBACK_MODEL?.trim() || 'gemini-3.8-flash-lite-tts',
       contents: [
         {
           role: 'user',
@@ -2084,7 +2055,7 @@ export async function foundNewElectronicStation(
   totalCyclesCompleted: number,
   listenerHint?: string
 ): Promise<StationFoundingResult> {
-  const { ai, v1betaAi } = getGeminiClients();
+  const { ai } = getGeminiClients();
   const existingSummary = existingStations
     .map(
       (s) =>
@@ -2126,8 +2097,9 @@ Design the complete new electronic music radio station:
 6. Reasoning & collaboration trace: patternEmergenceSummary, reasoningTokens (for the task force), interModelHandoffs (3-4 cross-cluster design negotiations), openingTopic, and 2-3 spoken openingDialogue lines between Host A and Host B launching the new station live on air (<65 words total).`;
 
   const result = await createInteractionJsonWithFallback(ai, prompt, {
+    task: 'station_discovery',
     systemInstruction,
-    thinkingLevel: 'xhigh',
+    thinkingLevel: 'high',
     responseSchema: {
       type: Type.OBJECT,
       properties: {
@@ -2571,9 +2543,9 @@ Design the complete new electronic music radio station:
     foundingRationale,
   };
 
-  // Validate with gemini-decision-1 & evaluate cluster consensus
+  // Run an independent routed Gemini critic pass, then evaluate cluster consensus
   const decisionEvaluation = await evaluatePatchWithDecisionsApi(
-    v1betaAi,
+    ai,
     stationState,
     initialPatch,
     genreSpec

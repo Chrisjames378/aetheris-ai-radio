@@ -5,6 +5,7 @@ import {
   morphSynthPatches,
 } from '../audio/patchMorpher';
 import {
+  CoreStationGenre,
   EvolutionLogEntry,
   StationGenre,
   StationState,
@@ -29,7 +30,7 @@ interface SoundMorpherPanelProps {
   onCommitMorph: (morphedPatch: SynthPatch) => void;
 }
 
-const STATION_LIST: { id: StationGenre; short: string; label: string }[] = [
+const STATION_LIST: { id: CoreStationGenre; short: string; label: string }[] = [
   { id: 'witchhouse', short: 'WH', label: 'WitchHouse 88.1' },
   { id: 'wave', short: 'WV', label: 'Wave 94.7' },
   { id: 'future_garage', short: 'FG', label: 'Future Garage 102.3' },

@@ -28,6 +28,8 @@ import {
   savePersistedCollective,
 } from './server/persistence.ts';
 import { SwarmSuperintendent } from './server/swarmSuperintendent.ts';
+import { getAiModelTelemetry } from './server/modelRouter.ts';
+import { createIpRateLimiter } from './server/rateLimit.ts';
 import { resolvePatchSpatial } from './src/audio/spatialConfig.ts';
 import {
   resolvePatchLfoMatrix,
@@ -103,6 +105,7 @@ class BroadcastEngine {
   private scheduleSeq = 0;
   private consecutiveLoopErrors = 0;
   private lastAutoRunAt = 0;
+  private autonomousTimers: NodeJS.Timeout[] = [];
   private quotaCooldownUntil = 0;
   public autoDj: AutoDjConfig = {
     enabled: true,
@@ -523,7 +526,6 @@ class BroadcastEngine {
     if (!this.stationMemory[stationId]) {
       const st = this.stations[stationId];
       this.stationMemory[stationId] = {
-        stationId,
         preferredTraits: st?.genreSpec?.aesthetic ? [st.genreSpec.aesthetic] : [],
         avoidedTraits: [],
         topRatedPatches: [],
@@ -1904,7 +1906,7 @@ class BroadcastEngine {
     this.streamPipeline.start();
 
     // Broadcast live server-stream telemetry at 1 Hz to connected UI sessions
-    setInterval(() => {
+    this.autonomousTimers.push(setInterval(() => {
       if (this.clients.size === 0) return;
       this.broadcastAll({
         type: 'stream:telemetry',
@@ -1913,17 +1915,17 @@ class BroadcastEngine {
           serverEpochMs: Date.now(),
         },
       });
-    }, 1000);
+    }, 1000));
 
     // Auto-DJ bar-aligned harmonic drift loop (runs when WS or HTTP stream listeners are active)
-    setInterval(() => {
+    this.autonomousTimers.push(setInterval(() => {
       if (this.clients.size > 0 || this.streamPipeline.getTotalHttpListeners() > 0) {
         this.runAutoDjTick();
       }
-    }, 3000);
+    }, 3000));
 
     // Runs 24/7 with quota-aware cadence: AI DJ produces & mixes new multi-model tracks
-    setInterval(() => {
+    this.autonomousTimers.push(setInterval(() => {
       if (!process.env.GEMINI_API_KEY) return;
       if (this.autoDj.enabled && this.autoDj.autoProduceTracks === false) return;
       const now = Date.now();
@@ -1997,26 +1999,102 @@ class BroadcastEngine {
           }
         });
       }
-    }, 15000);
+    }, 15000));
   }
-}
+
+
+  public stopAutonomousLoop() {
+    for (const timer of this.autonomousTimers) clearInterval(timer);
+    this.autonomousTimers = [];
+    this.streamPipeline.stop();
+    for (const client of this.clients.values()) {
+      try {
+        client.ws.close(1001, 'Aetheris radio server shutting down');
+      } catch {
+        // Ignore sockets that are already closing.
+      }
+    }
+  }}
 
 export async function createApp(options: { withWebSocket?: boolean } = {}) {
   const withWebSocket = options.withWebSocket ?? true;
   const app = express();
+  // Fly terminates TLS/proxying in front of this process; use its forwarded client IP for per-client limits.
+  if (process.env.FLY_APP_NAME) app.set('trust proxy', 1);
+  const configuredOrigins = [
+    ...(process.env.FRONTEND_ORIGINS || '').split(','),
+    process.env.APP_URL || '',
+  ]
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .map((value) => {
+      try {
+        return new URL(value).origin;
+      } catch {
+        return value.replace(/\/+$/, '');
+      }
+    });
+  const allowedOrigins = new Set(configuredOrigins);
+  const isAllowedOrigin = (origin?: string) =>
+    !origin || process.env.NODE_ENV !== 'production' || allowedOrigins.has(origin);
+
+  // The Vercel-hosted UI calls this persistent Fly service directly. Apply an
+  // explicit origin allowlist to REST preflights and browser requests.
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (!isAllowedOrigin(origin)) {
+      if (req.method === 'OPTIONS') return res.sendStatus(403);
+      return res.status(403).json({ error: 'Frontend origin is not allowlisted.' });
+    }
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Max-Age', '600');
+    }
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    next();
+  });
   app.use(express.json({ limit: '2mb' }));
+
+  // Public AI generation endpoints consume provider quota. Keep generous limits for normal listeners
+  // while preventing a single client from exhausting the shared Gemini budget.
+  const aiGenerationLimiter = createIpRateLimiter(6, 60_000, 'AI generation limit reached. Please wait one minute before trying again.');
+  const chatLimiter = createIpRateLimiter(18, 60_000, 'Chat limit reached. Please wait before sending another message.');
+  const writeLimiter = createIpRateLimiter(60, 60_000, 'Write limit reached. Please wait before changing radio state.');
+  const voteLimiter = createIpRateLimiter(120, 60_000, 'Voting limit reached. Please wait before voting again.');
 
   const server = withWebSocket ? http.createServer(app) : null;
   const wss = withWebSocket
-    ? new WebSocketServer({ server: server!, path: '/ws' })
+    ? new WebSocketServer({
+        server: server!,
+        path: '/ws',
+        maxPayload: 32 * 1024,
+        perMessageDeflate: false,
+        verifyClient: (info: { origin?: string }) => isAllowedOrigin(info.origin),
+      })
     : null;
   const engine = new BroadcastEngine();
 
   wss?.on('connection', (ws) => {
     const clientId = `ws-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     engine.addClient(clientId, ws);
+    // Bound inbound control traffic per listener to protect the synthesis engine.
+    let messageWindowStartedAt = Date.now();
+    let messageCount = 0;
 
     ws.on('message', (raw) => {
+      const now = Date.now();
+      if (now - messageWindowStartedAt >= 10_000) {
+        messageWindowStartedAt = now;
+        messageCount = 0;
+      }
+      messageCount += 1;
+      if (messageCount > 40) {
+        ws.close(1008, 'WebSocket message rate limit exceeded');
+        return;
+      }
       try {
         const msg = JSON.parse(raw.toString());
         if (msg?.type === 'tune' && typeof msg.stationId === 'string') {
@@ -2075,13 +2153,24 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     const stations = engine.getStationHealthMap();
     res.json({
       ok: true,
+      deploymentMode: 'persistent-radio-backend',
+      persistentAudio: true,
+      websocketBroadcast: withWebSocket,
+      aiProviderRouting: 'task-routed-gemini',
       serverTimeMs,
       uptimeSec: Math.round(process.uptime()),
       totalWsClients: engine.getTotalClients(),
       quotaCooldownUntil: engine.getQuotaCooldownUntil(),
       queriedStation: engine.hasStation(stationParam) ? stations[stationParam] : undefined,
       stations,
+      aiModelRouting: getAiModelTelemetry(),
     });
+  });
+
+  // Real provider/model routing telemetry; never includes API keys or user prompts.
+  app.get('/api/ai/models/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getAiModelTelemetry());
   });
 
   app.get('/api/models', (req, res) => {
@@ -2114,7 +2203,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     });
   });
 
-  app.post('/api/stations/found', async (req, res) => {
+  app.post('/api/stations/found', aiGenerationLimiter, async (req, res) => {
     const prompt =
       typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : undefined;
     const result = await engine.foundAiStation(prompt || undefined);
@@ -2129,7 +2218,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     });
   });
 
-  app.post('/api/stations/:stationId/evolve', async (req, res) => {
+  app.post('/api/stations/:stationId/evolve', aiGenerationLimiter, async (req, res) => {
     const stationId = req.params.stationId as StationGenre;
     if (!engine.hasStation(stationId)) {
       res.status(400).json({ error: 'Invalid station ID' });
@@ -2157,7 +2246,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     });
   });
 
-  app.post('/api/swarm/consensus-cycle', async (req, res) => {
+  app.post('/api/swarm/consensus-cycle', aiGenerationLimiter, async (req, res) => {
     const rawStation = String(req.body?.stationId || 'witchhouse') as StationGenre;
     const stationId: StationGenre = engine.hasStation(rawStation)
       ? rawStation
@@ -2189,7 +2278,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     });
   });
 
-  app.post('/api/stations/:stationId/chat', async (req, res) => {
+  app.post('/api/stations/:stationId/chat', chatLimiter, async (req, res) => {
     const stationId = req.params.stationId as StationGenre;
     if (!engine.hasStation(stationId)) {
       res.status(400).json({ error: 'Invalid station ID' });
@@ -2208,7 +2297,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     res.json({ ok: true });
   });
 
-  app.post('/api/stations/:stationId/patch', (req, res) => {
+  app.post('/api/stations/:stationId/patch', writeLimiter, (req, res) => {
     const stationId = req.params.stationId as StationGenre;
     if (!engine.hasStation(stationId)) {
       res.status(400).json({ error: 'Invalid station ID' });
@@ -2218,7 +2307,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     res.json({ ok: true, patch: engine.stations[stationId].currentPatch });
   });
 
-  app.post('/api/stations/:stationId/vote', (req, res) => {
+  app.post('/api/stations/:stationId/vote', voteLimiter, (req, res) => {
     const stationId = req.params.stationId as StationGenre;
     if (!engine.hasStation(stationId)) {
       res.status(400).json({ error: 'Invalid station ID' });
@@ -2245,7 +2334,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     });
   });
 
-  app.post('/api/dj/config', (req, res) => {
+  app.post('/api/dj/config', writeLimiter, (req, res) => {
     engine.setAutoDjConfig(req.body || {});
     res.json({
       ok: true,
@@ -2254,7 +2343,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     });
   });
 
-  app.post('/api/dj/queue', (req, res) => {
+  app.post('/api/dj/queue', writeLimiter, (req, res) => {
     const rawStation = String(req.body?.stationId || 'witchhouse') as StationGenre;
     const stationId: StationGenre = engine.hasStation(rawStation)
       ? rawStation
@@ -2267,12 +2356,12 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     res.json({ ok: true, item, djQueue: engine.djQueue });
   });
 
-  app.delete('/api/dj/queue/:id', (req, res) => {
+  app.delete('/api/dj/queue/:id', writeLimiter, (req, res) => {
     const removed = engine.removeDjQueueItem(String(req.params.id || ''));
     res.json({ ok: removed, djQueue: engine.djQueue });
   });
 
-  app.post('/api/dj/produce-next', async (req, res) => {
+  app.post('/api/dj/produce-next', aiGenerationLimiter, async (req, res) => {
     const rawStation = req.body?.stationId as StationGenre | undefined;
     const stationId =
       rawStation && engine.hasStation(rawStation) ? rawStation : undefined;
@@ -2465,6 +2554,31 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
 
   if (withWebSocket && server) {
     engine.startAutonomousLoop();
+
+    let shuttingDown = false;
+    const shutdown = (signal: NodeJS.Signals) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.log(`[shutdown] Received ${signal}; draining radio streams and WebSocket clients.`);
+      engine.stopAutonomousLoop();
+      const forceCloseTimer = setTimeout(() => {
+        wss?.clients.forEach((client) => client.terminate());
+        server.closeAllConnections();
+      }, 8000);
+      forceCloseTimer.unref();
+      server.close((error) => {
+        clearTimeout(forceCloseTimer);
+        if (error) {
+          console.error('[shutdown] HTTP server close failed:', error);
+          process.exitCode = 1;
+        } else {
+          console.log('[shutdown] Aetheris radio server stopped cleanly.');
+        }
+      });
+    };
+
+    process.once('SIGTERM', shutdown);
+    process.once('SIGINT', shutdown);
     server.listen(PORT, '0.0.0.0', () => {
       console.log(`Aetheris Hybrid Radio listening on http://0.0.0.0:${PORT}`);
     });

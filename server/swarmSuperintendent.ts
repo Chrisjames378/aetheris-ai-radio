@@ -11,6 +11,7 @@ import {
   SwarmConsensusTelemetry,
   SynthPatch,
 } from '../src/types/radio.ts';
+import { getModelRoute } from './modelRouter.ts';
 
 const ALL_CLUSTERS: ModelCluster[] = [
   'Superintendent',
@@ -132,8 +133,8 @@ export class SwarmSuperintendent {
 
   /**
    * Computes deterministic weighted cluster consensus across all 6 clusters of the
-   * 512-model swarm using objective acoustic heuristics, inter-model handoffs,
-   * and 7-axis Gemini Decision 1 evaluation.
+   * 512-role specialist swarm using objective acoustic heuristics, independent provider critics, inter-role handoffs,
+   * and the independent 7-axis Gemini model-critic evaluation.
    */
   public evaluateClusterConsensus(params: {
     stationId: StationGenre;
@@ -570,9 +571,9 @@ export class SwarmSuperintendent {
       totalRefinementPasses: this.totalRefinementPasses,
       ...(averageThinkingTokens !== undefined ? { averageThinkingTokens } : {}),
       modelStack: {
-        orchestration: 'gemini-4-hydrogen (Multi-Pass)',
-        reasoningDepth: 'XHIGH Interactions + Peer Handoffs',
-        critic: 'gemini-decision-1 (7-Axis Quorum)',
+        orchestration: `${getModelRoute('composition').primary} (task-routed multi-pass)`,
+        reasoningDepth: `${getModelRoute('composition').thinkingLevel.toUpperCase()} thinking + peer handoffs`,
+        critic: process.env.AETHERIS_AI_COUNCIL_ENABLED === 'true' ? `${getModelRoute('evaluation').primary} + ${process.env.AETHERIS_AI_COUNCIL_MODEL?.trim() || 'gemini-4-argon'} (parallel independent critic council)` : `${getModelRoute('evaluation').primary} (single-model critic)`,
         embeddings: 'gemini-embedding-2',
         voice: 'gemini-3.8-flash-tts',
       },
