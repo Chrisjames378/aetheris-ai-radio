@@ -30,7 +30,8 @@
     "testAudioAssetDecoder": "tsx --test server/audioAssetDecoder.test.ts",
     "testBroadcastPlaybackWorker": "tsx --test server/broadcastPlaybackWorker.test.ts",
     "testBroadcastPlaybackSupervisor": "tsx --test server/broadcastPlaybackSupervisor.test.ts",
-    "testBroadcastPlaybackService": "tsx --test server/broadcastPlaybackService.test.ts"
+    "testBroadcastPlaybackService": "tsx --test server/broadcastPlaybackService.test.ts",
+    "testAudioStreamPipeline": "tsx --test server/audioStreamPipeline.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
