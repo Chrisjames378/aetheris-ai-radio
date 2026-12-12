@@ -20,7 +20,8 @@ test('normalises a quiet signal toward -18 dBFS without exceeding sample peak ce
 });
 
 test('reduces requested gain when peak ceiling would otherwise be exceeded', () => {
-  const source = Float32Array.from({length:4800},(_,i)=>0.9*Math.sin(2*Math.PI*440*i/48000));
+  const source = new Float32Array(1024);
+  source[0] = 0.9;
   const result = masterPcmToRmsTarget([source],48000,{targetRmsDbfs:-9});
   assert.equal(result.peakLimited,true);
   assert.ok(result.analysisAfter.samplePeakDbfs <= -1 + 0.001);
