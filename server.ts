@@ -31,6 +31,7 @@ import { SwarmSuperintendent } from './server/swarmSuperintendent.ts';
 import { getAiModelTelemetry } from './server/modelRouter.ts';
 import { createIpRateLimiter } from './server/rateLimit.ts';
 import { createBroadcastUploadRouter, type BroadcastUploadRouteOptions } from './server/broadcastUploadRouter.ts';
+import type { BroadcastPlaybackService } from './server/broadcastPlaybackService.ts';
 import {
   generateLyriaTrack,
   LYRIA_PRICE_USD_PER_TRACK,
@@ -2022,7 +2023,7 @@ class BroadcastEngine {
     }
   }}
 
-export async function createApp(options: { withWebSocket?: boolean; broadcastUpload?: BroadcastUploadRouteOptions } = {}) {
+export async function createApp(options: { withWebSocket?: boolean; broadcastUpload?: BroadcastUploadRouteOptions; broadcastPlayback?: Pick<BroadcastPlaybackService, 'start' | 'stopAndWait'> } = {}) {
   const withWebSocket = options.withWebSocket ?? true;
   const app = express();
   // Fly terminates TLS/proxying in front of this process; use its forwarded client IP for per-client limits.
@@ -2598,19 +2599,31 @@ export async function createApp(options: { withWebSocket?: boolean; broadcastUpl
   }
 
   if (withWebSocket && server) {
+    // Public library playback remains disabled unless a fully configured service is explicitly injected.
+    await options.broadcastPlayback?.start();
     engine.startAutonomousLoop();
 
     let shuttingDown = false;
-    const shutdown = (signal: NodeJS.Signals) => {
+    const shutdown = async (signal: NodeJS.Signals) => {
       if (shuttingDown) return;
       shuttingDown = true;
-      console.log(`[shutdown] Received ${signal}; draining radio streams and WebSocket clients.`);
+      console.log(`[shutdown] Received ${signal}; draining broadcast workers, radio streams and WebSocket clients.`);
       engine.stopAutonomousLoop();
       const forceCloseTimer = setTimeout(() => {
         wss?.clients.forEach((client) => client.terminate());
         server.closeAllConnections();
       }, 8000);
       forceCloseTimer.unref();
+      try {
+        const drained = await options.broadcastPlayback?.stopAndWait(7000);
+        if (drained === false) {
+          console.error('[shutdown] Broadcast playback did not drain before its deadline.');
+          process.exitCode = 1;
+        }
+      } catch (error) {
+        console.error('[shutdown] Broadcast playback shutdown failed:', error);
+        process.exitCode = 1;
+      }
       server.close((error) => {
         clearTimeout(forceCloseTimer);
         if (error) {
