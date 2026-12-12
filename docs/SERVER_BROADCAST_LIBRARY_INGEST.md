@@ -9,7 +9,7 @@
 3. Require `approved` or `on_air` status, explicit `broadcast` or `commercial` usage permission, and a rights confirmation attributed to the authenticated actor.
 4. Verify the audio file signature against the declared WAV, MP3 or OGG MIME type.
 5. Calculate a SHA-256 content digest and create a normalized asset/provenance manifest.
-6. Derive a stable SHA-256 idempotency key from the authenticated owner, station, track ID and content digest. The queue adapter receives this key and must enforce atomic deduplication across retries; the service does not pretend an in-memory check is durable.
+6. Derive a stable SHA-256 idempotency key from the authenticated owner, station, track ID and content digest. The queue adapter receives this key and must enforce atomic deduplication across retries; the service does not pretend an in-memory check is durable. The default storage asset ID is derived from the same key, so identical retries converge on the same object; a custom ID factory must preserve that property.
 7. Store the asset through an injected storage adapter.
 8. Hand the stored asset and idempotency key to an injected station queue adapter.
 9. If queue handoff fails, request deletion of the stored asset and return a typed failure.
@@ -28,7 +28,7 @@ This is a tested service boundary, not an enabled HTTP upload endpoint. Before e
 
 - Integrate the project's real authentication provider and verify tokens server-side. CORS and IP rate limiting are not authentication.
 - Implement owner/station authorization against a durable database with tenant isolation.
-- Implement object storage with private-by-default access, encryption, retention/deletion and lifecycle policy.
+- Implement object storage with private-by-default access, encryption, retention/deletion and lifecycle policy. `put` must be idempotent for the same asset ID and verify that an existing object's content hash matches rather than silently overwriting different bytes.
 - Implement a durable station queue that atomically enforces the supplied idempotency key, bounded capacity and transactional or compensating handoff.
 - Add authenticated upload transport (streaming/multipart) with request-size limits, timeouts, rate limits and abuse protection; do not accept base64 audio in JSON.
 - Validate audio by decoding it in a resource-limited worker; header signatures alone do not prove that the entire file is safe or decodable.
