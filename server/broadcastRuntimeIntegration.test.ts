@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { createServer, type IncomingMessage, type ClientRequest } from 'node:http';
-import { request as httpGet } from 'node:http';
+import { get as httpGet } from 'node:http';
 import express, { type Request, type Response } from 'express';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
