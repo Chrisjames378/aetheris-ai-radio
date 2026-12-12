@@ -970,7 +970,8 @@ class StationStreamChannel {
     client.proc = proc;
 
     proc.stdout.on('data', (chunk: Buffer) => {
-      if (client.closed || client.res.destroyed || client.res.writableEnded) return;
+      // Ignore late output from an encoder that has already failed or been replaced.
+      if (client.proc !== proc || client.closed || client.res.destroyed || client.res.writableEnded) return;
       if (client.res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
         client.res.write(chunk);
       } else {
@@ -1098,6 +1099,9 @@ class StationStreamChannel {
     };
 
     proc.stdout.on('data', (chunk: Buffer) => {
+      // A failed process may still flush buffered stdout after recovery has started.
+      // Never mix stale encoder frames into the replacement stream.
+      if (this.mp3Encoder !== proc) return;
       this.mp3FrameRing.push(chunk);
       this.mp3FrameRingBytes += chunk.length;
       while (this.mp3FrameRingBytes > 24576 && this.mp3FrameRing.length > 1) {
