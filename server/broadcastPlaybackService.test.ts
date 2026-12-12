@@ -51,7 +51,7 @@ test('service does not start workers if persistence initialization fails', async
   assert.equal(events.includes('supervisor-start'), false);
 });
 
-test('service preserves running state when graceful drain misses its deadline', async () => {
+test('service reports stopped scheduling when graceful drain misses its deadline', async () => {
   const { service, setDrainResult } = fixture();
   await service.start();
   setDrainResult(false);
