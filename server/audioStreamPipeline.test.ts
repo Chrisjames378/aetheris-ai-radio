@@ -761,8 +761,30 @@ for (const format of ['mp3', 'ogg'] as const) {
         exited,
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('injected encoder did not exit')), 2_000)),
       ]);
+
+      // Wait until the pipeline has observed the child exit and registered its
+      // retry. The child's own exit listener may run before pipeline telemetry
+      // is updated, so disconnecting on the exit promise alone is racy.
+      const retryDeadline = Date.now() + 2_000;
+      const retryIsScheduled = () => {
+        const station = pipeline.getOperationalStatus().stations.find((item) => item.stationId === 'witchhouse');
+        if (!station?.delivery) return false;
+        return format === 'mp3'
+          ? station.delivery.mp3RestartAttempts === 1
+          : station.delivery.oggEncoderRestartingListeners === 1;
+      };
+      while (!retryIsScheduled() && Date.now() < retryDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(retryIsScheduled(), true, 'pipeline must register its first retry before disconnect');
+
       client?.destroy();
       response.destroy();
+      const listenerCloseDeadline = Date.now() + 2_000;
+      while (pipeline.getTotalHttpListeners() !== 0 && Date.now() < listenerCloseDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(pipeline.getTotalHttpListeners(), 0, 'listener close must be observed before retry deadline');
 
       // The failed process schedules its first retry after one second. Closing
       // the listener must cancel that timer for both shared MP3 and per-client OGG.
