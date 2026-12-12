@@ -27,3 +27,14 @@ This module is a provider- and transport-independent reliability policy. It is d
 5. Run soak tests and OPPO A6x browser playback tests before release.
 
 This commit provides the tested state machine and readiness contract only. It does not claim continuous broadcasting is complete.
+
+## Read-only pipeline telemetry
+
+The existing `GET /api/streams/status` response now includes a `pipeline` object sourced from the live AudioStreamPipeline instance:
+- `running`: whether the pipeline scheduler is running.
+- `channelCount`: configured station stream channels.
+- `totalHttpListeners`: currently attached HTTP listeners.
+- `renderedStationCount`: channels with at least one rendered second.
+- per-station rendered duration, listener count, encoder flags, RMS and sample peak.
+
+These are operational observations, not proof of listener-side audibility or uninterrupted delivery. The endpoint remains read-only; no new restart or deployment control is exposed.
