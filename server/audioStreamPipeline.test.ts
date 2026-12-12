@@ -881,3 +881,92 @@ for (const format of ['mp3', 'ogg'] as const) {
   });
 }
 
+test('sustained silence recovery rebuilds synth state once per episode without dropping listeners', {
+  timeout: 8_000,
+}, async () => {
+  type SilenceTestChannel = {
+    tickBlock: (a: Float32Array, b: Float32Array, c: Float32Array, d: Float32Array) => void;
+    recoverRenderState: () => void;
+    silenceMonitor: { silentBlocks: number; audibleBlocks: number; sustainedSilence: boolean };
+  };
+  const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
+  const internals = pipeline as unknown as { channels: Map<string, SilenceTestChannel> };
+  const channel = internals.channels.get('witchhouse');
+  assert.ok(channel, 'test station channel must exist');
+
+  let mode: 'silent' | 'audible' = 'silent';
+  let ticksSinceRecovery = 0;
+  let recoveryCount = 0;
+  let listenerBytes = 0;
+  const originalTickBlock = channel.tickBlock.bind(channel);
+  const originalRecover = channel.recoverRenderState.bind(channel);
+
+  channel.tickBlock = (a, b, c, d) => {
+    originalTickBlock(a, b, c, d);
+    if (mode === 'silent') {
+      channel.silenceMonitor = { silentBlocks: 25, audibleBlocks: 0, sustainedSilence: true };
+    } else {
+      channel.silenceMonitor = { silentBlocks: 0, audibleBlocks: 3, sustainedSilence: false };
+      if (recoveryCount === 1 && ++ticksSinceRecovery >= 8) mode = 'silent';
+    }
+  };
+  channel.recoverRenderState = () => {
+    originalRecover();
+    recoveryCount += 1;
+    mode = 'audible';
+    ticksSinceRecovery = 0;
+    channel.silenceMonitor = { silentBlocks: 0, audibleBlocks: 3, sustainedSilence: false };
+  };
+
+  const app = express();
+  app.get('/stream', (req, res) => {
+    pipeline.attachHttpStream(
+      'witchhouse',
+      req as unknown as Request,
+      res as unknown as Response,
+      'wav',
+      'Nocturne Veil',
+      'WitchHouse',
+    );
+  });
+  const server = createServer(app);
+  let client: ClientRequest | undefined;
+  let response: IncomingMessage | undefined;
+
+  try {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    pipeline.start();
+
+    // Silence without listeners must not trigger a destructive or pointless rebuild.
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    assert.equal(recoveryCount, 0, 'silent station without listeners must not recover');
+
+    const ready = new Promise<IncomingMessage>((resolve, reject) => {
+      client = httpGet(
+        { host: '127.0.0.1', port: (server.address() as import('node:net').AddressInfo).port, path: '/stream' },
+        resolve,
+      );
+      client.once('error', reject);
+      client.setTimeout(3_000, () => reject(new Error('silence-recovery listener timed out')));
+    });
+    response = await ready;
+    assert.equal(response.statusCode, 200);
+    response.on('data', (chunk: Buffer) => { listenerBytes += chunk.length; });
+
+    const recoveryDeadline = Date.now() + 3_000;
+    while (recoveryCount < 2 && Date.now() < recoveryDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(recoveryCount, 2, 'a second sustained-silence episode must recover after audible output clears the first');
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(pipeline.getTotalHttpListeners(), 1, 'synth recovery must preserve the connected HTTP listener');
+    assert.ok(listenerBytes > 44, 'listener must continue receiving WAV audio after synth recovery');
+  } finally {
+    client?.destroy();
+    response?.destroy();
+    pipeline.stop();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
