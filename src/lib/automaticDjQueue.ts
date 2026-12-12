@@ -41,7 +41,9 @@ function camelotPosition(value?: string | null): { number: number; mode: 'A' | '
   return match ? { number: Number(match[1]), mode: match[2] as 'A' | 'B' } : null;
 }
 
-function keyDistance(a?: string | null, b?: string | null): { distance: number; compatibility: DjQueueEntry['transitionFromPrevious'] extends infer T ? T extends {keyCompatibility: infer K} ? K : never : never } {
+type KeyCompatibility = 'compatible' | 'nearby' | 'unknown' | 'distant';
+
+function keyDistance(a?: string | null, b?: string | null): { distance: number; compatibility: KeyCompatibility } {
   const first = camelotPosition(a);
   const second = camelotPosition(b);
   if (!first || !second) return { distance: 0.35, compatibility: 'unknown' };
