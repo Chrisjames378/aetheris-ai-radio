@@ -223,3 +223,97 @@ test('stored approved master flows through playback worker into a live WAV liste
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+
+test('WAV listener can disconnect and reconnect to the running station', { timeout: 15_000 }, async () => {
+  const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
+  const app = express();
+  app.get('/stream', (req, res) => {
+    pipeline.attachHttpStream(
+      'witchhouse',
+      req as unknown as Request,
+      res as unknown as Response,
+      'wav',
+      'Nocturne Veil',
+      'WitchHouse',
+    );
+  });
+  const server = createServer(app);
+  let firstRequest: ClientRequest | undefined;
+  let firstResponse: IncomingMessage | undefined;
+  let secondRequest: ClientRequest | undefined;
+  let secondResponse: IncomingMessage | undefined;
+  pipeline.start();
+
+  const connect = () => new Promise<IncomingMessage>((resolve, reject) => {
+    const request = httpGet({ host: '127.0.0.1', port: (server.address() as import('node:net').AddressInfo).port, path: '/stream' }, resolve);
+    request.setTimeout(5_000, () => reject(new Error('WAV reconnect request timed out')));
+    request.once('error', reject);
+    return request;
+  });
+
+  try {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+
+    const firstReady = new Promise<IncomingMessage>((resolve, reject) => {
+      firstRequest = httpGet({ host: '127.0.0.1', port: address.port, path: '/stream' }, resolve);
+      firstRequest.setTimeout(5_000, () => reject(new Error('Initial listener timed out')));
+      firstRequest.once('error', reject);
+    });
+    firstResponse = await firstReady;
+    assert.equal(firstResponse.statusCode, 200);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Initial listener received no audio')), 5_000);
+      let bytes = 0;
+      firstResponse!.on('data', (chunk: Buffer) => {
+        bytes += chunk.length;
+        if (bytes >= 44 + 2048) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      firstResponse!.once('error', reject);
+    });
+
+    firstRequest?.destroy();
+    firstResponse.destroy();
+    const closeDeadline = Date.now() + 2_000;
+    while (pipeline.getTelemetryMap().witchhouse.activeHttpListeners !== 0 && Date.now() < closeDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(pipeline.getTelemetryMap().witchhouse.activeHttpListeners, 0);
+
+    const secondReady = new Promise<IncomingMessage>((resolve, reject) => {
+      secondRequest = httpGet({ host: '127.0.0.1', port: address.port, path: '/stream' }, resolve);
+      secondRequest.setTimeout(5_000, () => reject(new Error('Reconnected listener timed out')));
+      secondRequest.once('error', reject);
+    });
+    secondResponse = await secondReady;
+    assert.equal(secondResponse.statusCode, 200);
+    assert.equal(secondResponse.headers['content-type'], 'audio/wav');
+
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Reconnected listener received no audio')), 5_000);
+      let bytes = 0;
+      secondResponse!.on('data', (chunk: Buffer) => {
+        bytes += chunk.length;
+        if (bytes >= 44 + 2048) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      secondResponse!.once('error', reject);
+    });
+    assert.equal(pipeline.getTelemetryMap().witchhouse.activeHttpListeners, 1);
+  } finally {
+    firstRequest?.destroy();
+    firstResponse?.destroy();
+    secondRequest?.destroy();
+    secondResponse?.destroy();
+    pipeline.stop();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
