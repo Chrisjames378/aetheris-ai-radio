@@ -52,6 +52,9 @@ jobs:
       - name: Broadcast library ingest tests
         run: bun run testBroadcastLibraryIngest
 
+      - name: Durable broadcast storage and queue tests
+        run: bun run testBroadcastDurableAdapters
+
       - name: Firebase ID token verification tests
         run: bun run testFirebaseIdToken
 
