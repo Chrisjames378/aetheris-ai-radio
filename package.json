@@ -13,6 +13,7 @@
     "testAI": "tsx --test server/modelRouter.test.ts server/rateLimit.test.ts",
     "testProducer": "tsx --test server/producerWorkflow.test.ts",
     "testWorkflows": "tsx --test server/nextFiveWorkflows.test.ts",
+    "testStationEvolution": "tsx --test server/stationEvolution.test.ts",
     "testStationEvolution": "tsx --test server/stationEvolution.test.ts"
   },
   "dependencies": {
@@ -34,7 +35,7 @@
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "three": "^0.187.0",
-    "topojson-client": "^2.0.2",
+    "topojson-client": "^3.1.0",
     "vite": "^8.3.0",
     "world-atlas": "^2.0.2",
     "ws": "^8.23.0"
