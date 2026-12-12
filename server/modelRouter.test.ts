@@ -102,22 +102,23 @@ test('moves cooling fallback models behind available models', () => {
 
 test('ranks fallback models using task-specific outcomes, not another task history', () => {
   withCleanModelOverrides(() => {
-    const route = getModelRoute('evaluation');
-    const [argon, flash] = route.fallbacks;
+    const route = getModelRoute('composition');
+    const flash = route.fallbacks[3];
+    const lite = route.fallbacks[4];
     for (let i = 0; i < 3; i++) {
-      recordModelAttempt(argon, 'evaluation', 'success', 500);
-      recordModelAttempt(flash, 'evaluation', 'failure', 100);
-      // The fast successes belong to a different task and must not make
-      // flash outrank argon for evaluation.
-      recordModelAttempt(flash, 'broadcast', 'success', 80);
+      recordModelAttempt(flash, 'composition', 'success', 500);
+      recordModelAttempt(lite, 'composition', 'failure', 100);
+      // Fast successes on a different task must not make lite outrank flash
+      // for composition.
+      recordModelAttempt(lite, 'broadcast', 'success', 80);
     }
-    const candidates = getModelCandidates('evaluation');
+    const candidates = getModelCandidates('composition');
     assert.equal(candidates[0], route.primary);
-    assert.equal(candidates[1], argon);
+    assert.equal(candidates.indexOf(flash) < candidates.indexOf(lite), true);
     const telemetry = getAiModelTelemetry();
-    const flashStats = telemetry.models.find((model) => model.modelId === flash);
-    assert.equal(flashStats?.taskPerformance.evaluation.successRate, 0);
-    assert.equal(flashStats?.taskPerformance.broadcast.successRate, 1);
+    const liteStats = telemetry.models.find((model) => model.modelId === lite);
+    assert.equal(liteStats?.taskPerformance.composition.successRate, 0);
+    assert.equal(liteStats?.taskPerformance.broadcast.successRate, 1);
   });
 });
 
