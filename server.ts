@@ -29,6 +29,7 @@ import {
 } from './server/persistence.ts';
 import { SwarmSuperintendent } from './server/swarmSuperintendent.ts';
 import { getAiModelTelemetry } from './server/modelRouter.ts';
+import { flushOperationalTelemetry, getOperationalTelemetry, recordOperationalEvent } from './server/operationalTelemetry.ts';
 import { createIpRateLimiter } from './server/rateLimit.ts';
 import { resolvePatchSpatial } from './src/audio/spatialConfig.ts';
 import {
@@ -1130,6 +1131,7 @@ class BroadcastEngine {
       this.stationHealthStats[stationId].cycleSuccessCount += 1;
       this.stationHealthStats[stationId].lastCycleDurationMs =
         Date.now() - cycleStartedAt;
+      recordOperationalEvent('cycle_success', stationId, { durationMs: Date.now() - cycleStartedAt });
       this.stationHealthStats[stationId].lastSuccessAt = Date.now();
       this.stationHealthStats[stationId].lastErrorMessage = null;
 
@@ -1244,6 +1246,9 @@ class BroadcastEngine {
       const parsed = parseGeminiError(err);
       this.stationHealthStats[stationId].cycleFailureCount += 1;
       this.stationHealthStats[stationId].lastErrorMessage = parsed.message;
+      recordOperationalEvent('cycle_failure', stationId, {
+        durationMs: Date.now() - cycleStartedAt,
+      });
       if (parsed.isQuotaExhausted) {
         this.quotaCooldownUntil =
           Date.now() +
@@ -2076,6 +2081,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
       })
     : null;
   const engine = new BroadcastEngine();
+  recordOperationalEvent('server_start');
 
   wss?.on('connection', (ws) => {
     const clientId = `ws-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -2159,6 +2165,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
       aiProviderRouting: 'task-routed-gemini',
       serverTimeMs,
       uptimeSec: Math.round(process.uptime()),
+      operationalTelemetry: getOperationalTelemetry(),
       totalWsClients: engine.getTotalClients(),
       quotaCooldownUntil: engine.getQuotaCooldownUntil(),
       queriedStation: engine.hasStation(stationParam) ? stations[stationParam] : undefined,
@@ -2561,6 +2568,7 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
       shuttingDown = true;
       console.log(`[shutdown] Received ${signal}; draining radio streams and WebSocket clients.`);
       engine.stopAutonomousLoop();
+      flushOperationalTelemetry();
       const forceCloseTimer = setTimeout(() => {
         wss?.clients.forEach((client) => client.terminate());
         server.closeAllConnections();
