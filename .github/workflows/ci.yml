@@ -2,7 +2,7 @@ name: Aetheris AI Radio CI
 
 on:
   pull_request:
-    branches: [main, fix/live-radio-stream-routing, agent/manus/music-library-backup]
+    branches: [main, fix/live-radio-stream-routing, agent/manus/music-library-backup, feat/creator-producer-library-integration, feat/automatic-dj-queue-planner]
   push:
     branches: [main, fix/live-radio-stream-routing, feat/ai-collective-multi-model-upgrade, integration/ai-radio-mainline, feat/creator-producer-library-integration]
 
@@ -57,6 +57,9 @@ jobs:
 
       - name: DJ crossfade renderer tests
         run: bun run testAudioCrossfade
+
+      - name: Automatic DJ queue planner tests
+        run: bun run testDjQueue
 
       - name: Production frontend build
         run: bun run build
