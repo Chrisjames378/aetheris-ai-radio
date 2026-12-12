@@ -59,6 +59,7 @@ import {
   VoteTallies,
   WorldRegionId,
 } from './src/types/radio.ts';
+import { calculateStationCapacity } from './src/lib/stationCapacity.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -657,12 +658,7 @@ class BroadcastEngine {
       totalCyclesCompleted: this.totalCyclesCompleted,
       activeTaskForceIds: this.activeTaskForceIds,
       stations: this.stations,
-      stationCapacity: {
-        current: this.getStationIds().length,
-        core: BASE_GENRES.length,
-        autonomous: MAX_AUTONOMOUS_STATIONS,
-        total: BASE_GENRES.length + MAX_AUTONOMOUS_STATIONS,
-      },
+      stationCapacity: calculateStationCapacity(this.getStationIds().length, BASE_GENRES.length, MAX_AUTONOMOUS_STATIONS),
       evolutionLog: this.evolutionLog.slice(0, 40),
       schedule: this.schedule,
       stationMemory: this.stationMemory,
@@ -1024,12 +1020,7 @@ class BroadcastEngine {
         payload: {
           station: result.stationState,
           stationMemory: this.stationMemory[newId],
-          stationCapacity: {
-            current: this.getStationIds().length,
-            core: BASE_GENRES.length,
-            autonomous: MAX_AUTONOMOUS_STATIONS,
-            total: BASE_GENRES.length + MAX_AUTONOMOUS_STATIONS,
-          },
+            stationCapacity: calculateStationCapacity(this.getStationIds().length, BASE_GENRES.length, MAX_AUTONOMOUS_STATIONS),
           totalCyclesCompleted: this.totalCyclesCompleted,
           evolutionLogEntry: result.evolutionLogEntry,
         },
