@@ -2114,6 +2114,10 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     const stations = engine.getStationHealthMap();
     res.json({
       ok: true,
+      deploymentMode: 'persistent-radio-backend',
+      persistentAudio: true,
+      websocketBroadcast: withWebSocket,
+      aiProviderRouting: 'task-routed-gemini',
       serverTimeMs,
       uptimeSec: Math.round(process.uptime()),
       totalWsClients: engine.getTotalClients(),
