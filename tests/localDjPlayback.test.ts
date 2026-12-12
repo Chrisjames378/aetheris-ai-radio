@@ -141,5 +141,10 @@ test('live engine appends decoded tracks to the active audio graph without resta
   assert.equal(context.sources[1].startedAt, 55.15);
   assert.equal(engine.getSnapshot().trackCount, 2);
   assert.equal(engine.getSnapshot().durationSeconds, 115);
+  context.sources[0].finish();
+  assert.equal(engine.getSnapshot().trackCount, 1);
+  await engine.appendTracks([track('third')], 5, false);
+  assert.equal(engine.getSnapshot().trackCount, 2);
+  assert.equal(context.sources.length, 3);
   await engine.stop();
 });
