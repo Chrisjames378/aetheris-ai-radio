@@ -61,6 +61,16 @@ test('validates brief constraints and required creative direction', () => {
     brief: { ...brief, creativeDirection: ' ' },
     createdAt: 1,
   }), /Creative direction/);
+  assert.throws(() => createProducerProject({
+    id: 'bad',
+    brief: { ...brief, vocalMode: 'unknown' as never },
+    createdAt: 1,
+  }), /Vocal mode/);
+  assert.throws(() => createProducerProject({
+    id: 'bad',
+    brief: { ...brief, targetKey: ' ' },
+    createdAt: 1,
+  }), /Target key/);
 });
 
 test('records stage-scoped decisions and rejects duplicate or wrong-stage decisions', () => {
