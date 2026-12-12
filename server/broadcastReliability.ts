@@ -1,0 +1,146 @@
+export type BroadcastLifecycle =
+  | 'idle'
+  | 'starting'
+  | 'live'
+  | 'degraded'
+  | 'recovering'
+  | 'stopped';
+
+export type BroadcastEvent =
+  | { type: 'START_REQUESTED' }
+  | { type: 'READINESS_CONFIRMED' }
+  | { type: 'HEARTBEAT'; at: number }
+  | { type: 'HEARTBEAT_MISSED'; at: number }
+  | { type: 'SOURCE_FAILED'; at: number; reason: string }
+  | { type: 'RECOVERY_STARTED'; at: number }
+  | { type: 'RECOVERY_SUCCEEDED'; at: number }
+  | { type: 'RECOVERY_FAILED'; at: number; reason: string }
+  | { type: 'STOP_REQUESTED' };
+
+export interface BroadcastReliabilityState {
+  lifecycle: BroadcastLifecycle;
+  lastHeartbeatAt: number | null;
+  consecutiveFailures: number;
+  recoveryAttempts: number;
+  nextRetryAt: number | null;
+  lastError: string | null;
+  updatedAt: number;
+}
+
+export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 15_000;
+export const DEFAULT_MAX_RECOVERY_ATTEMPTS = 5;
+export const DEFAULT_RETRY_BASE_MS = 1_000;
+export const DEFAULT_RETRY_MAX_MS = 30_000;
+
+export function createBroadcastReliabilityState(now = Date.now()): BroadcastReliabilityState {
+  if (!Number.isFinite(now) || now < 0) throw new Error('Invalid broadcast clock value.');
+  return {
+    lifecycle: 'idle',
+    lastHeartbeatAt: null,
+    consecutiveFailures: 0,
+    recoveryAttempts: 0,
+    nextRetryAt: null,
+    lastError: null,
+    updatedAt: now,
+  };
+}
+
+export function calculateBroadcastRetryDelay(
+  attempt: number,
+  baseMs = DEFAULT_RETRY_BASE_MS,
+  maxMs = DEFAULT_RETRY_MAX_MS,
+): number {
+  if (!Number.isInteger(attempt) || attempt < 1 || attempt > 32) {
+    throw new Error('Recovery attempt must be an integer between 1 and 32.');
+  }
+  if (!Number.isFinite(baseMs) || !Number.isFinite(maxMs) || baseMs < 1 || maxMs < baseMs) {
+    throw new Error('Invalid recovery delay bounds.');
+  }
+  return Math.min(maxMs, baseMs * 2 ** Math.min(attempt - 1, 30));
+}
+
+function validTime(at: number): boolean {
+  return Number.isFinite(at) && at >= 0;
+}
+
+export function reduceBroadcastReliability(
+  state: BroadcastReliabilityState,
+  event: BroadcastEvent,
+  options: { maxRecoveryAttempts?: number; retryBaseMs?: number; retryMaxMs?: number } = {},
+): BroadcastReliabilityState {
+  const maxAttempts = options.maxRecoveryAttempts ?? DEFAULT_MAX_RECOVERY_ATTEMPTS;
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 20) {
+    throw new Error('Maximum recovery attempts must be between 1 and 20.');
+  }
+  const at = 'at' in event ? event.at : state.updatedAt;
+  if (!validTime(at) || at < state.updatedAt) throw new Error('Broadcast events must use monotonic, non-negative timestamps.');
+  const next = { ...state, updatedAt: at };
+
+  switch (event.type) {
+    case 'START_REQUESTED':
+      if (state.lifecycle === 'live' || state.lifecycle === 'starting' || state.lifecycle === 'recovering') return state;
+      return { ...next, lifecycle: 'starting', consecutiveFailures: 0, recoveryAttempts: 0, nextRetryAt: null, lastError: null };
+    case 'READINESS_CONFIRMED':
+      if (state.lifecycle !== 'starting' && state.lifecycle !== 'recovering') return state;
+      return { ...next, lifecycle: 'live', lastHeartbeatAt: at, consecutiveFailures: 0, recoveryAttempts: 0, nextRetryAt: null, lastError: null };
+    case 'HEARTBEAT':
+      if (state.lifecycle !== 'live' && state.lifecycle !== 'degraded') return state;
+      return { ...next, lifecycle: 'live', lastHeartbeatAt: at, consecutiveFailures: 0, nextRetryAt: null, lastError: null };
+    case 'HEARTBEAT_MISSED':
+      if (state.lifecycle !== 'live') return state;
+      return { ...next, lifecycle: 'degraded', consecutiveFailures: state.consecutiveFailures + 1, lastError: 'Broadcast heartbeat missed.' };
+    case 'SOURCE_FAILED':
+      if (state.lifecycle === 'stopped' || state.lifecycle === 'idle') return state;
+      return { ...next, lifecycle: 'degraded', consecutiveFailures: state.consecutiveFailures + 1, lastError: event.reason.slice(0, 240), nextRetryAt: null };
+    case 'RECOVERY_STARTED': {
+      if (state.lifecycle !== 'degraded' && state.lifecycle !== 'recovering') return state;
+      if (state.recoveryAttempts >= maxAttempts) return { ...next, lifecycle: 'stopped', nextRetryAt: null, lastError: state.lastError ?? 'Recovery attempt limit reached.' };
+      const attempt = state.recoveryAttempts + 1;
+      const delay = calculateBroadcastRetryDelay(attempt, options.retryBaseMs, options.retryMaxMs);
+      return { ...next, lifecycle: 'recovering', recoveryAttempts: attempt, nextRetryAt: at + delay };
+    }
+    case 'RECOVERY_SUCCEEDED':
+      if (state.lifecycle !== 'recovering') return state;
+      return { ...next, lifecycle: 'live', lastHeartbeatAt: at, consecutiveFailures: 0, recoveryAttempts: 0, nextRetryAt: null, lastError: null };
+    case 'RECOVERY_FAILED':
+      if (state.lifecycle !== 'recovering') return state;
+      return {
+        ...next,
+        lifecycle: state.recoveryAttempts >= maxAttempts ? 'stopped' : 'degraded',
+        consecutiveFailures: state.consecutiveFailures + 1,
+        nextRetryAt: null,
+        lastError: event.reason.slice(0, 240),
+      };
+    case 'STOP_REQUESTED':
+      return { ...next, lifecycle: 'stopped', nextRetryAt: null };
+  }
+}
+
+export function isBroadcastHeartbeatStale(
+  lastHeartbeatAt: number | null,
+  now: number,
+  timeoutMs = DEFAULT_HEARTBEAT_TIMEOUT_MS,
+): boolean {
+  if (!Number.isFinite(now) || now < 0 || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error('Invalid heartbeat clock or timeout.');
+  }
+  if (lastHeartbeatAt === null) return true;
+  if (!validTime(lastHeartbeatAt) || lastHeartbeatAt > now) throw new Error('Heartbeat timestamp is invalid or in the future.');
+  return now - lastHeartbeatAt > timeoutMs;
+}
+
+export interface BroadcastReadiness {
+  encoderReady: boolean;
+  scheduleReady: boolean;
+  audioSourceReady: boolean;
+  outputWritable: boolean;
+}
+
+export function evaluateBroadcastReadiness(checks: BroadcastReadiness): {
+  ready: boolean;
+  blockers: (keyof BroadcastReadiness)[];
+} {
+  const blockers = (Object.keys(checks) as (keyof BroadcastReadiness)[])
+    .filter((key) => checks[key] !== true);
+  return { ready: blockers.length === 0, blockers };
+}
