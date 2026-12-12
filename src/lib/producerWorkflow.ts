@@ -87,6 +87,10 @@ export function createProducerProject(input: CreateProducerProjectInput): Produc
   assertNonBlank(input.brief.genre, 'Genre');
   assertNonBlank(input.brief.mood, 'Mood');
   assertNonBlank(input.brief.creativeDirection, 'Creative direction');
+  if (!['instrumental', 'vocal', 'undecided'].includes(input.brief.vocalMode)) {
+    throw new ProducerWorkflowError('Vocal mode must be instrumental, vocal, or undecided.');
+  }
+  if (input.brief.targetKey !== undefined) assertNonBlank(input.brief.targetKey, 'Target key');
   assertTimestamp(input.createdAt, 'Created at');
 
   if (input.brief.targetBpm !== undefined &&
