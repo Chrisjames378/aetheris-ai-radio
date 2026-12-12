@@ -296,7 +296,6 @@ export class LocalDjPlaybackEngine {
         overlapSeconds,
       );
       const lastEntry = this.schedule[this.schedule.length - 1];
-      const lastEndOffset = lastEntry.startOffsetSeconds + lastEntry.durationSeconds;
       const firstStartTime = this.baseTime + appendedSchedule[0].startOffsetSeconds;
       if (firstStartTime < context.currentTime + 0.05) {
         throw new Error('Queue append arrived too late for a safe crossfade. Request the next batch earlier.');
@@ -375,6 +374,7 @@ export class LocalDjPlaybackEngine {
     this.context = null;
     this.schedule = [];
     this.tracks = [];
+    this.decodedSampleCount = 0;
     if (context.state !== 'closed') await context.close().catch(() => undefined);
   }
 
@@ -431,6 +431,7 @@ export class LocalDjPlaybackEngine {
     this.outputGain = null;
     this.schedule = [];
     this.tracks = [];
+    this.decodedSampleCount = 0;
     const context = this.context;
     if (context && this.contextStateHandler) context.removeEventListener('statechange', this.contextStateHandler);
     this.contextStateHandler = null;
