@@ -1330,6 +1330,30 @@ export class AudioStreamPipeline {
     channel.attachHttpClient(req, res, format, stationName, genreLabel);
   }
 
+  public getOperationalStatus() {
+    const telemetry = this.getTelemetryMap();
+    const stationIds = Object.keys(telemetry) as StationGenre[];
+    return {
+      running: this.running,
+      channelCount: this.channels.size,
+      totalHttpListeners: this.getTotalHttpListeners(),
+      renderedStationCount: stationIds.filter((id) => telemetry[id].totalSecondsRendered > 0).length,
+      stations: stationIds.map((stationId) => {
+        const station = telemetry[stationId];
+        return {
+          stationId,
+          rendered: station.totalSecondsRendered > 0,
+          totalSecondsRendered: station.totalSecondsRendered,
+          listeners: station.activeHttpListeners,
+          mp3EncoderActive: station.mp3EncoderActive,
+          oggEncoderActive: station.oggEncoderActive,
+          rmsDb: station.rmsDb,
+          peakDb: station.peakDb,
+        };
+      }),
+    };
+  }
+
   public getTotalHttpListeners(): number {
     let total = 0;
     for (const channel of this.channels.values()) {
