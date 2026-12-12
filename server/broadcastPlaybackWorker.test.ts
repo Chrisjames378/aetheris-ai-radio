@@ -4,7 +4,7 @@ import { BroadcastPlaybackWorker } from './broadcastPlaybackWorker.ts';
 import type { DurableBroadcastQueueRecord } from './broadcastDurableAdapters.ts';
 import type { BroadcastMasterAsset } from './broadcastLibraryIngest.ts';
 
-function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?: boolean; clearThrows?: boolean; failThrows?: boolean; wrongQueueStation?: boolean; invalidPcm?: boolean } = {}) {
+function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?: boolean; clearThrows?: boolean; failThrows?: boolean; wrongQueueStation?: boolean; invalidPcm?: boolean; pcmBytes?: number } = {}) {
   let idle = true;
   let clock = 0;
   const claimed: DurableBroadcastQueueRecord = {
@@ -40,7 +40,7 @@ function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?
       isMusicQueueIdle: () => options.neverDrains ? false : idle,
       clearMusicQueue: () => { calls.cleared += 1; if (options.clearThrows) throw new Error('mixer cleanup fault'); idle = true; },
     },
-    decode: async () => { calls.decoded += 1; return options.invalidPcm ? Buffer.from([1, 2, 3]) : Buffer.from([0, 0, 0, 0]); },
+    decode: async () => { calls.decoded += 1; return options.invalidPcm ? Buffer.alloc(options.pcmBytes ?? 3) : Buffer.from([0, 0, 0, 0]); },
     wait: async () => { idle = true; clock += 1_000; },
     now: () => clock,
     playbackTimeoutMs: options.neverDrains ? 1_000 : 360_000,
@@ -124,4 +124,23 @@ test('playback worker rejects malformed decoded PCM before station queue handoff
   assert.equal(f.calls.enqueued, 0);
   assert.equal(f.calls.complete, 0);
   assert.equal(f.calls.fail, 1);
+});
+
+
+test('playback worker rejects empty, incomplete-frame and over-limit decoded PCM', async (t) => {
+  for (const [label, pcmBytes] of [
+    ['empty', 0],
+    ['incomplete stereo frame', 6],
+    ['over five-minute safety limit', 44_100 * 4 * 300 + 4],
+  ] as const) {
+    await t.test(label, async () => {
+      const f = fixture({ invalidPcm: true, pcmBytes });
+      const result = await f.worker.runOnce('wave');
+      assert.equal(result.status, 'failed');
+      if (result.status === 'failed') assert.match(result.reason, /not valid bounded stereo PCM/);
+      assert.equal(f.calls.enqueued, 0);
+      assert.equal(f.calls.complete, 0);
+      assert.equal(f.calls.fail, 1);
+    });
+  }
 });
