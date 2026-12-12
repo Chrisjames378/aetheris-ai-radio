@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   calculateBroadcastRetryDelay,
   decideEncoderRecovery,
+  shouldRecoverStationRender,
   createBroadcastReliabilityState,
   evaluateBroadcastReadiness,
   isBroadcastHeartbeatStale,
@@ -137,4 +138,16 @@ test('encoder recovery policy retries only for listeners and stops at its limit'
   assert.equal(decideEncoderRecovery(0, 99), 'no-listeners');
   assert.throws(() => decideEncoderRecovery(-1, 0));
   assert.throws(() => decideEncoderRecovery(1, -1));
+});
+
+
+test('station render recovery is thresholded and bounded per failure streak', () => {
+  assert.equal(shouldRecoverStationRender(0, 0), false);
+  assert.equal(shouldRecoverStationRender(2, 0), false);
+  assert.equal(shouldRecoverStationRender(3, 0), true);
+  assert.equal(shouldRecoverStationRender(9, 0), true);
+  assert.equal(shouldRecoverStationRender(3, 1), false);
+  assert.equal(shouldRecoverStationRender(3, 0, 4, 2), false);
+  assert.equal(shouldRecoverStationRender(4, 1, 4, 2), true);
+  assert.throws(() => shouldRecoverStationRender(-1, 0));
 });
