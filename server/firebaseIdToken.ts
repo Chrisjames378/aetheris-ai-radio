@@ -1,4 +1,4 @@
-import { createPublicKey, verify as verifySignature, type KeyObject } from 'node:crypto';
+import { X509Certificate, verify as verifySignature, type KeyObject } from 'node:crypto';
 
 const FIREBASE_CERT_URL = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 const MAX_TOKEN_LENGTH = 12_000;
@@ -56,10 +56,10 @@ export function createFirebaseIdTokenVerifier(options: FirebaseTokenVerifierOpti
       const keys = await (options.fetchCertificates ?? defaultCertificateFetcher)();
       const entries = Object.entries(keys).filter(([kid, pem]) => kid.length > 0 && typeof pem === 'string' && pem.includes('BEGIN CERTIFICATE'));
       if (entries.length === 0) throw new FirebaseTokenVerificationError('No valid Firebase signing certificates were returned.');
-      certificateCache = { keys: Object.fromEntries(entries), expiresAt: now + 60 * 60 * 1000 };
+      certificateCache = { keys: Object.fromEntries(entries), expiresAt: now + 5 * 60 * 1000 };
     }
     const pem = certificateCache.keys[keyId];
-    return pem ? createPublicKey(pem) : null;
+    return pem ? new X509Certificate(pem).publicKey : null;
   });
 
   return async function verifyFirebaseIdToken(token: string): Promise<FirebasePrincipal> {
@@ -88,11 +88,11 @@ export function createFirebaseIdTokenVerifier(options: FirebaseTokenVerifierOpti
     if (claims.iss !== `https://securetoken.google.com/${projectId}` ||
         claims.aud !== projectId ||
         typeof uid !== 'string' || uid.length < 1 || uid.length > 128 ||
-        typeof issuedAt !== 'number' || typeof expiresAt !== 'number' ||
+        typeof issuedAt !== 'number' || typeof expiresAt !== 'number' || typeof claims.auth_time !== 'number' ||
         issuedAt > now + CLOCK_SKEW_SECONDS ||
         expiresAt <= now - CLOCK_SKEW_SECONDS ||
         expiresAt <= issuedAt ||
-        (typeof claims.auth_time === 'number' && claims.auth_time > now + CLOCK_SKEW_SECONDS)) {
+        claims.auth_time > now + CLOCK_SKEW_SECONDS || claims.auth_time > issuedAt + CLOCK_SKEW_SECONDS) {
       throw new FirebaseTokenVerificationError('Firebase ID token claims are invalid, expired or for another project.');
     }
     return {
