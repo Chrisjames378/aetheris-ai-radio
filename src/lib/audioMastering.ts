@@ -9,10 +9,25 @@ export interface MasteringAnalysis {
   sampleRate: number;
 }
 
+export interface CompressorSettings {
+  thresholdDb: number;
+  ratio: number;
+  attackMs: number;
+  releaseMs: number;
+  kneeDb: number;
+  makeupGainDb: number;
+}
+
+export interface CompressorAnalysis {
+  maximumGainReductionDb: number;
+  averageGainReductionDb: number;
+}
+
 export interface RmsMasteringOptions {
   targetRmsDbfs?: number;
   peakCeilingDbfs?: number;
   maxGainDb?: number;
+  compressor?: Partial<CompressorSettings>;
 }
 
 export interface RmsMasteringResult {
@@ -21,6 +36,7 @@ export interface RmsMasteringResult {
   analysisAfter: MasteringAnalysis;
   appliedGainDb: number;
   peakLimited: boolean;
+  compressor: CompressorAnalysis | null;
 }
 
 const MIN_TARGET_DBFS = -36;
@@ -65,6 +81,77 @@ export function analyzeMasteringPcm(channels: readonly Float32Array[], sampleRat
   };
 }
 
+const DEFAULT_COMPRESSOR: CompressorSettings = {
+  thresholdDb: -24,
+  ratio: 2.5,
+  attackMs: 10,
+  releaseMs: 120,
+  kneeDb: 6,
+  makeupGainDb: 0,
+};
+
+export function compressPcm(
+  inputChannels: readonly Float32Array[],
+  sampleRate: number,
+  settings: Partial<CompressorSettings> = {},
+): { channels: Float32Array[]; analysis: CompressorAnalysis } {
+  const config = { ...DEFAULT_COMPRESSOR, ...settings };
+  if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 192000 ||
+      !inputChannels.length || inputChannels.length > 2 ||
+      !inputChannels[0].length || inputChannels.some((channel) => channel.length !== inputChannels[0].length)) {
+    throw new Error('Compression requires matching mono/stereo PCM at a supported sample rate.');
+  }
+  if (!Number.isFinite(config.thresholdDb) || config.thresholdDb < -48 || config.thresholdDb > -6 ||
+      !Number.isFinite(config.ratio) || config.ratio < 1 || config.ratio > 12 ||
+      !Number.isFinite(config.attackMs) || config.attackMs < 1 || config.attackMs > 100 ||
+      !Number.isFinite(config.releaseMs) || config.releaseMs < 10 || config.releaseMs > 1000 ||
+      !Number.isFinite(config.kneeDb) || config.kneeDb < 0 || config.kneeDb > 24 ||
+      !Number.isFinite(config.makeupGainDb) || config.makeupGainDb < -6 || config.makeupGainDb > 12) {
+    throw new Error('Compressor settings are outside the supported safe ranges.');
+  }
+  const attackCoefficient = Math.exp(-1 / (sampleRate * config.attackMs / 1000));
+  const releaseCoefficient = Math.exp(-1 / (sampleRate * config.releaseMs / 1000));
+  const makeup = 10 ** (config.makeupGainDb / 20);
+  const output = inputChannels.map((channel) => new Float32Array(channel.length));
+  let envelope = 0;
+  let totalReduction = 0;
+  let maximumReduction = 0;
+  const kneeHalf = config.kneeDb / 2;
+  for (let frame = 0; frame < inputChannels[0].length; frame += 1) {
+    let detector = 0;
+    for (const channel of inputChannels) {
+      const sample = channel[frame];
+      if (!Number.isFinite(sample)) throw new Error('Compressor input contains a non-finite sample.');
+      detector = Math.max(detector, Math.abs(sample));
+    }
+    const coefficient = detector > envelope ? attackCoefficient : releaseCoefficient;
+    envelope = coefficient * envelope + (1 - coefficient) * detector;
+    const levelDb = toDb(envelope);
+    const over = levelDb - config.thresholdDb;
+    let reductionDb = 0;
+    if (config.kneeDb > 0 && over > -kneeHalf && over < kneeHalf) {
+      const kneeCurve = ((over + kneeHalf) ** 2 / (2 * config.kneeDb)) * (1 - 1 / config.ratio);
+      reductionDb = -kneeCurve;
+    } else if (over >= kneeHalf) {
+      reductionDb = -(over * (1 - 1 / config.ratio));
+    }
+    const gain = 10 ** (reductionDb / 20) * makeup;
+    for (let channel = 0; channel < inputChannels.length; channel += 1) {
+      output[channel][frame] = inputChannels[channel][frame] * gain;
+    }
+    const positiveReduction = Math.max(0, -reductionDb);
+    maximumReduction = Math.max(maximumReduction, positiveReduction);
+    totalReduction += positiveReduction;
+  }
+  return {
+    channels: output,
+    analysis: {
+      maximumGainReductionDb: maximumReduction,
+      averageGainReductionDb: totalReduction / inputChannels[0].length,
+    },
+  };
+}
+
 export function masterPcmToRmsTarget(
   inputChannels: readonly Float32Array[],
   sampleRate: number,
@@ -86,11 +173,14 @@ export function masterPcmToRmsTarget(
   if (analysisBefore.rmsDbfs <= -119) {
     throw new Error('Cannot RMS-normalise digital silence. Add or select a non-silent source.');
   }
-  const requestedGainDb = Math.min(maxGain, target - analysisBefore.rmsDbfs);
-  const ceilingDb = ceiling - analysisBefore.samplePeakDbfs;
+  const compressed = options.compressor ? compressPcm(inputChannels, sampleRate, options.compressor) : null;
+  const workingChannels = compressed?.channels ?? inputChannels.map((channel) => channel.slice());
+  const workingAnalysis = analyzeMasteringPcm(workingChannels, sampleRate);
+  const requestedGainDb = Math.min(maxGain, target - workingAnalysis.rmsDbfs);
+  const ceilingDb = ceiling - workingAnalysis.samplePeakDbfs;
   const appliedGainDb = Math.min(requestedGainDb, ceilingDb);
   const gain = 10 ** (appliedGainDb / 20);
-  const channels = inputChannels.map((channel) => Float32Array.from(channel, (sample) => sample * gain));
+  const channels = workingChannels.map((channel) => Float32Array.from(channel, (sample) => sample * gain));
   const analysisAfter = analyzeMasteringPcm(channels, sampleRate);
   return {
     channels,
@@ -98,6 +188,7 @@ export function masterPcmToRmsTarget(
     analysisAfter,
     appliedGainDb,
     peakLimited: appliedGainDb < requestedGainDb - 1e-6,
+    compressor: compressed?.analysis ?? null,
   };
 }
 
