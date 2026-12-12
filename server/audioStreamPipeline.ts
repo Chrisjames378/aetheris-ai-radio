@@ -981,11 +981,10 @@ class StationStreamChannel {
       const message = buffer.toString().trim();
       if (message) console.warn(`[Stream OGG ${this.stationId}] ${message.slice(0, 160)}`);
     });
-    proc.on('error', (error: Error) => {
-      console.warn(`[Stream OGG ${this.stationId}] encoder process error: ${error.message.slice(0, 160)}`);
-    });
-    proc.on('exit', (code, signal) => {
-      if (client.proc !== proc || client.closed) return;
+    let failureHandled = false;
+    const handleFailure = (reason: string) => {
+      if (failureHandled || client.proc !== proc || client.closed) return;
+      failureHandled = true;
       client.proc = null;
       this.oggEncoderFailureCount += 1;
       if (client.restartAttempts >= 5) {
@@ -993,7 +992,7 @@ class StationStreamChannel {
         client.closed = true;
         this.oggClients.delete(client);
         if (!client.res.destroyed && !client.res.writableEnded) client.res.end();
-        console.error(`[Stream OGG ${this.stationId}] encoder restart limit reached (code=${code}, signal=${signal ?? 'none'}).`);
+        console.error(`[Stream OGG ${this.stationId}] encoder recovery exhausted: ${reason.slice(0, 160)}`);
         return;
       }
       client.restartAttempts += 1;
@@ -1005,7 +1004,13 @@ class StationStreamChannel {
           this.startOggEncoder(client);
         }
       }, delayMs);
-      console.warn(`[Stream OGG ${this.stationId}] encoder exited; retry ${client.restartAttempts}/5 scheduled in ${delayMs}ms.`);
+      console.warn(`[Stream OGG ${this.stationId}] encoder failed; retry ${client.restartAttempts}/5 scheduled in ${delayMs}ms.`);
+    };
+    proc.on('error', (error: Error) => {
+      handleFailure(error.message);
+    });
+    proc.on('exit', (code, signal) => {
+      handleFailure(`exit code=${code}, signal=${signal ?? 'none'}`);
     });
   }
 
@@ -1193,7 +1198,6 @@ class StationStreamChannel {
       };
 
       req.on('close', cleanup);
-      proc.on('exit', cleanup);
       return;
     }
 
