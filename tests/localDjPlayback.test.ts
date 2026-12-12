@@ -99,7 +99,8 @@ class FakeAudioSource {
   connect() {}
   disconnect() {}
   start(at: number) { this.startedAt = at; }
-  addEventListener(name: string, callback: () => void) { this.listeners.set(name, [...(this.listeners.get(name) ?? []), callback]); }\n  finish() { for (const callback of this.listeners.get('ended') ?? []) callback(); }
+  addEventListener(name: string, callback: () => void) { this.listeners.set(name, [...(this.listeners.get(name) ?? []), callback]); }
+  finish() { for (const callback of this.listeners.get('ended') ?? []) callback(); }
 }
 class FakeAudioContext {
   currentTime = 0;
