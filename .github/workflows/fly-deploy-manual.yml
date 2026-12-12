@@ -1,0 +1,58 @@
+name: Deploy Aetheris AI Radio to Fly.io
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_deploy:
+        description: "Type the exact deployment confirmation"
+        required: true
+        type: choice
+        options:
+          - "NO - DO NOT DEPLOY"
+          - "DEPLOY AETHERIS RADIO"
+        default: "NO - DO NOT DEPLOY"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aetheris-fly-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Manually approved Fly deployment
+    if: github.ref == 'refs/heads/main' && inputs.confirm_deploy == 'DEPLOY AETHERIS RADIO'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: production
+    steps:
+      - name: Checkout approved production branch
+        uses: actions/checkout@v4
+
+      - name: Check Fly deployment credential
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          if [ -z "$FLY_API_TOKEN" ]; then
+            echo "::error::Repository secret FLY_API_TOKEN is missing. Add an app-scoped Fly deploy token in GitHub Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Install Fly CLI
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Verify existing Fly app
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl status --app aetheris-ai-radio-stream
+
+      - name: Deploy approved main branch
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy --remote-only --app aetheris-ai-radio-stream
+
+      - name: Report deployment status
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl status --app aetheris-ai-radio-stream
