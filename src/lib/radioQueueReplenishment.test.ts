@@ -95,3 +95,16 @@ test('replenisher bounds history and can explicitly reset it', async () => {
   replenisher.resetHistory();
   assert.deepEqual(replenisher.getRecentTrackIds(), []);
 });
+
+
+test('zero-length history disables repeat exclusion as configured', async () => {
+  const { BroadcastQueueReplenisher } = await import('./radioQueueReplenishment.ts');
+  const replenisher = new BroadcastQueueReplenisher({
+    recentHistoryLimit: 0,
+    loadTracks: async () => [track({ id: 'played' })] as never[],
+  });
+  replenisher.recordPlayed('played');
+  assert.deepEqual(replenisher.getRecentTrackIds(), []);
+  const batch = await replenisher.replenish();
+  assert.deepEqual(batch.tracks.map((item) => item.id), ['played']);
+});
