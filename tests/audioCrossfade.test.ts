@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { renderCrossfadePcm } from '../src/lib/audioCrossfade.ts';
+import { matchTrackRms, renderCrossfadePcm } from '../src/lib/audioCrossfade.ts';
 
 test('renders equal-power overlap and concatenates the non-overlap regions', () => {
   const first = new Float32Array(32_000).fill(0.5);
@@ -47,4 +47,24 @@ test('compensates correlated crossfade peaks to avoid clipping', () => {
   const peak = result.channels[0].reduce((maximum,sample)=>Math.max(maximum,Math.abs(sample)),0);
   assert.ok(peak <= 1);
   assert.ok(peak > 0.99);
+});
+
+test('RMS matching moves quiet material toward target without exceeding gain or peak limits', () => {
+  const quiet = new Float32Array(32_000).fill(0.01);
+  const result = matchTrackRms([quiet]);
+  assert.ok(result.appliedGainDb <= 6);
+  assert.ok(result.appliedGainDb >= -12);
+  assert.ok(Math.abs(result.channels[0][0]) <= 0.95);
+  assert.ok(result.channels[0][0] > quiet[0]);
+});
+
+test('RMS matching never boosts a silent track or changes its samples', () => {
+  const silent = new Float32Array(32_000);
+  const result = matchTrackRms([silent]);
+  assert.equal(result.appliedGainDb,0);
+  assert.equal(result.channels[0].some((sample)=>sample!==0),false);
+});
+
+test('RMS matching rejects mismatched channel lengths', () => {
+  assert.throws(()=>matchTrackRms([new Float32Array(10),new Float32Array(9)]));
 });
