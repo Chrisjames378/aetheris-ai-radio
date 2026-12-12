@@ -1359,7 +1359,8 @@ class StationStreamChannel {
           this.mp3RestartTimer = null;
         }
         this.mp3RestartAttempts = 0;
-        this.mp3RestartExhausted = false;
+        // Preserve exhaustion telemetry until a fresh listener explicitly
+        // starts a new encoder cycle in attachMp3Client().
       }
       this.scheduleMp3IdleCheck();
     });
