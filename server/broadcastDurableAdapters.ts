@@ -38,6 +38,8 @@ async function writeAtomic(target: string, bytes: Uint8Array | string): Promise<
   }
   try {
     await rename(temp, target);
+    const directory = await open(path.dirname(target), 'r');
+    try { await directory.sync(); } finally { await directory.close(); }
   } catch (error) {
     await rm(temp, { force: true });
     throw error;
@@ -79,7 +81,7 @@ export class FileBroadcastAssetStore implements BroadcastAssetStore {
     this.root = path.resolve(root, 'assets');
   }
   async initialize(): Promise<void> { await mkdir(this.root, { recursive: true, mode: 0o700 }); }
-  async put(asset: BroadcastMasterAsset, bytes: Uint8Array): Promise<void> {
+  async put(asset: BroadcastMasterAsset, bytes: Uint8Array): Promise<boolean> {
     assertSafeId(asset.assetId, 'asset ID');
     assertSafeId(asset.ownerId, 'owner ID');
     assertSafeId(asset.stationId, 'station ID');
@@ -100,13 +102,14 @@ export class FileBroadcastAssetStore implements BroadcastAssetStore {
       if (createHash('sha256').update(existingBytes).digest('hex') !== asset.sha256) {
         throw new Error('Existing stored object failed integrity verification.');
       }
-      return;
+      return false;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
     await writeAtomic(audioPath, bytes);
     try {
       await writeAtomic(manifestPath, JSON.stringify(asset));
+      return true;
     } catch (error) {
       await rm(audioPath, { force: true });
       throw error;
