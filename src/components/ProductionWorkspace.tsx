@@ -32,6 +32,7 @@ export function ProductionWorkspace() {
   const [crossfadeFirstId,setCrossfadeFirstId] = useState('');
   const [crossfadeSecondId,setCrossfadeSecondId] = useState('');
   const [crossfadeOverlap,setCrossfadeOverlap] = useState(5);
+  const [matchDjLevels,setMatchDjLevels] = useState(true);
   const [crossfadeBusy,setCrossfadeBusy] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -143,7 +144,7 @@ export function ProductionWorkspace() {
     setCrossfadeBusy(true);
     setNotice('Rendering an equal-power DJ transition locally. Your source tracks will remain unchanged…');
     try {
-      const audioBlob = await renderCrossfadeBlob(first.audioBlob, second.audioBlob, { overlapSeconds: crossfadeOverlap });
+      const audioBlob = await renderCrossfadeBlob(first.audioBlob, second.audioBlob, { overlapSeconds: crossfadeOverlap, matchLevels: matchDjLevels });
       const estimatedDuration = first.durationSeconds !== null && second.durationSeconds !== null
         ? Math.max(0, first.durationSeconds + second.durationSeconds - crossfadeOverlap)
         : undefined;
@@ -157,7 +158,7 @@ export function ProductionWorkspace() {
         mood: 'DJ crossfade mix',
         provider: 'Aetheris local DJ renderer',
         providerModel: 'Equal-power cosine/sine crossfade',
-        providerPrompt: `Rendered from source tracks ${first.id} v${first.version} then ${second.id} v${second.version}; overlap ${crossfadeOverlap}s; sources preserved; rights and broadcast permission not independently verified.`,
+        providerPrompt: `Rendered from source tracks ${first.id} v${first.version} then ${second.id} v${second.version}; overlap ${crossfadeOverlap}s; RMS level matching ${matchDjLevels ? 'enabled (target -18 dBFS, gain bounded -12 to +6 dB with 0.95 peak ceiling)' : 'disabled'}; sources preserved; rights and broadcast permission not independently verified.`,
         licenseName: '',
         rightsHolder: '',
         usagePermission: 'unknown',
@@ -326,6 +327,10 @@ export function ProductionWorkspace() {
             <input type="number" min="0.5" max="12" step="0.5" value={crossfadeOverlap} onChange={(event)=>setCrossfadeOverlap(Number(event.target.value))} className="mt-1 w-full rounded-md border border-white/10 bg-[#0B0D11] px-2 py-2 text-sm text-white"/>
           </label>
         </div>
+        <label className="mt-3 flex items-start gap-2 text-xs text-[#B7C1CC]">
+          <input type="checkbox" checked={matchDjLevels} onChange={(event)=>setMatchDjLevels(event.target.checked)} className="mt-0.5 accent-amber-400"/>
+          <span><strong>Match track loudness before transition</strong><span className="block text-[10px] text-[#84909E]">RMS-based level matching toward -18 dBFS, bounded gain and a 0.95 peak ceiling. This is not LUFS broadcast loudness normalisation.</span></span>
+        </label>
         <button type="button" className={button+' mt-3'} disabled={crossfadeBusy||!crossfadeFirstId||!crossfadeSecondId||crossfadeFirstId===crossfadeSecondId} onClick={()=>void createDjCrossfade()}>{crossfadeBusy?'Rendering mix…':'Render DJ crossfade WAV'}</button>
         <p className="mt-2 text-[10px] text-[#84909E]">Mobile limits: mono/stereo, matching sample rates, 10 minutes per source, 12-second maximum overlap and bounded output memory. Output permissions default to unknown.</p>
       </div>}
