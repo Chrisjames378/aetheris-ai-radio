@@ -116,6 +116,29 @@ export class FileBroadcastAssetStore implements BroadcastAssetStore {
       throw error;
     }
   }
+  async getAsset(ownerId: string, stationId: string, assetId: string): Promise<{ asset: BroadcastMasterAsset; bytes: Buffer } | null> {
+    assertSafeId(ownerId, 'owner ID');
+    assertSafeId(stationId, 'station ID');
+    assertSafeId(assetId, 'asset ID');
+    const dir = path.resolve(this.root, ownerId, stationId);
+    const manifestPath = path.resolve(dir, `${assetId}.json`);
+    assertInside(this.root, manifestPath);
+    let asset: BroadcastMasterAsset;
+    try { asset = JSON.parse(await readFile(manifestPath, 'utf8')) as BroadcastMasterAsset; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+    if (asset.assetId !== assetId || asset.ownerId !== ownerId || asset.stationId !== stationId ||
+        !['wav', 'mp3', 'ogg'].includes(asset.format) || !Number.isSafeInteger(asset.byteLength) ||
+        asset.byteLength < 1 || asset.byteLength > 25 * 1024 * 1024) {
+      throw new Error('Stored broadcast manifest failed validation.');
+    }
+    const audioPath = path.resolve(dir, `${assetId}.${asset.format}`);
+    assertInside(this.root, audioPath);
+    const bytes = await readFile(audioPath);
+    if (bytes.byteLength !== asset.byteLength || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) {
+      throw new Error('Stored broadcast audio failed integrity verification.');
+    }
+    return { asset, bytes };
+  }
   async delete(assetId: string): Promise<void> {
     assertSafeId(assetId, 'asset ID');
     // Asset IDs are globally content-derived; find only within the private root.
