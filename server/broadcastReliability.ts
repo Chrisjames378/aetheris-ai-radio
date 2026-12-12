@@ -238,3 +238,20 @@ export function shouldRecoverStationRender(
   }
   return consecutiveFailures >= threshold && attemptsThisStreak < maxAttemptsPerStreak;
 }
+
+
+export const DEFAULT_ENCODER_STABLE_RESET_MS = 10_000;
+
+/** A recovered encoder earns a fresh retry budget only after sustained runtime. */
+export function hasEncoderBeenStable(
+  startedAt: number,
+  now: number,
+  stableForMs = DEFAULT_ENCODER_STABLE_RESET_MS,
+): boolean {
+  if (!Number.isFinite(startedAt) || startedAt < 0
+    || !Number.isFinite(now) || now < startedAt
+    || !Number.isFinite(stableForMs) || stableForMs < 1) {
+    throw new Error('Invalid encoder stability clock or duration.');
+  }
+  return now - startedAt >= stableForMs;
+}
