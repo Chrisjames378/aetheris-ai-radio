@@ -740,7 +740,7 @@ ${JSON.stringify(payload)}`;
   };
 
   try {
-    const councilEnabled = process.env.AETHERIS_AI_COUNCIL_ENABLED !== 'false';
+    const councilEnabled = process.env.AETHERIS_AI_COUNCIL_ENABLED === 'true';
     const secondModel = process.env.AETHERIS_AI_COUNCIL_MODEL?.trim() || 'gemini-4-argon';
     const requests = [
       createInteractionJsonWithFallback(ai, prompt, {
