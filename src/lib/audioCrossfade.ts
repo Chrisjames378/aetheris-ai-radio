@@ -63,6 +63,13 @@ export function renderCrossfadePcm(
     result.set(second.subarray(overlapFrames), firstLength);
     return result;
   });
+  const peak = output.reduce((maximum, channel) => channel.reduce((value, sample) => Math.max(value, Math.abs(sample)), maximum), 0);
+  if (peak > 1) {
+    const compensation = 1 / peak;
+    for (const channel of output) {
+      for (let frame = 0; frame < channel.length; frame += 1) channel[frame] *= compensation;
+    }
+  }
   return { channels: output, sampleRate, durationSeconds: outputFrames / sampleRate };
 }
 
