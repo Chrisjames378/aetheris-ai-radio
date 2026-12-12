@@ -3,6 +3,11 @@ import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import express from 'express';
+import { createServer, get as httpGet, type ClientRequest, type IncomingMessage } from 'node:http';
+import type { Request, Response } from 'express';
+import { AudioStreamPipeline } from './audioStreamPipeline.ts';
+import { INITIAL_PATCHES } from './collectiveRegistry.ts';
 import { createBroadcastRuntime } from './broadcastRuntime.ts';
 import { ingestBroadcastMaster } from './broadcastLibraryIngest.ts';
 
@@ -89,6 +94,87 @@ test('runtime rejects station aliases that have no playback worker', async () =>
     assert.equal(await runtime.upload.dependencies.authorize('owner-01', 'station-01'), false);
     assert.equal(await runtime.upload.dependencies.authorize('owner-01', 'drum-and-bass'), false);
   } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+
+test('durable ingest queue and playback worker deliver real PCM to an HTTP listener', { timeout: 15_000 }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'aetheris-durable-listener-'));
+  const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
+  const config = options(directory);
+  config.pipeline = pipeline;
+  const pcm = Buffer.alloc(44_100 * 4 / 2);
+  for (let offset = 0; offset < pcm.length; offset += 4) {
+    pcm.writeInt16LE(14_000, offset);
+    pcm.writeInt16LE(-14_000, offset + 2);
+  }
+  config.decode = async () => pcm;
+  const runtime = createBroadcastRuntime(config);
+  const app = express();
+  app.get('/stream', (req, res) => pipeline.attachHttpStream(
+    'witchhouse', req as unknown as Request, res as unknown as Response,
+    'wav', 'Durable Queue Test', 'WitchHouse',
+  ));
+  const server = createServer(app);
+  let request: ClientRequest | undefined;
+  let response: IncomingMessage | undefined;
+
+  try {
+    await runtime.store.initialize();
+    await runtime.queue.initialize();
+    const wav = Buffer.alloc(16);
+    wav.write('RIFF', 0, 'ascii');
+    wav.write('WAVE', 8, 'ascii');
+    await ingestBroadcastMaster({
+      actorId: 'owner-01', stationId: 'witchhouse', trackId: 'durable-track-01',
+      title: 'Durable Listener Signal', genre: 'Witch House', status: 'approved',
+      usagePermission: 'broadcast', rightsConfirmedBy: 'owner-01',
+      durationSeconds: 1, mimeType: 'audio/wav', bytes: wav,
+    }, runtime.upload.dependencies);
+
+    pipeline.start();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    response = await new Promise<IncomingMessage>((resolve, reject) => {
+      request = httpGet({ host: '127.0.0.1', port: address.port, path: '/stream' }, resolve);
+      request.setTimeout(5_000, () => reject(new Error('Durable listener request timed out')));
+      request.once('error', reject);
+    });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.headers['content-type'], 'audio/wav');
+
+    const received = new Promise<number>((resolve, reject) => {
+      let bytes = 0;
+      const timer = setTimeout(() => reject(new Error('Durable playback produced no listener audio')), 8_000);
+      response!.on('data', (chunk: Buffer) => {
+        bytes += chunk.length;
+        if (bytes >= 44 + 4096) {
+          clearTimeout(timer);
+          resolve(bytes);
+        }
+      });
+      response!.once('error', (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+    });
+
+    const worker = runtime.workers.witchhouse;
+    assert.ok(worker);
+    const result = await worker.runOnce('witchhouse');
+    assert.equal(result.status, 'played');
+    assert.ok(await received > 44, 'listener must receive PCM beyond the WAV header');
+    assert.equal(pipeline.getTelemetryMap().witchhouse.activeHttpListeners, 1);
+    assert.equal(await runtime.queue.claimNext('witchhouse', 5_000, 3), null);
+  } finally {
+    request?.destroy();
+    response?.destroy();
+    pipeline.stop();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await runtime.playbackService.stopAndWait(1_000);
     await rm(directory, { recursive: true, force: true });
   }
 });
