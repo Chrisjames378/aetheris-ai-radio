@@ -12,7 +12,8 @@
     "lint": "tsc --noEmit",
     "testAI": "tsx --test server/modelRouter.test.ts server/rateLimit.test.ts server/musicGeneration.test.ts server/musicGenerationRoute.test.ts",
     "testMusicLibrary": "tsx --test tests/creatorTrackMetadata.test.ts tests/musicLibraryNoGeneration.test.ts && node scripts/test-music-library-browser.mjs",
-    "testProductionBridge": "tsx --test tests/productionWorkflowBridge.test.ts"
+    "testProductionBridge": "tsx --test tests/productionWorkflowBridge.test.ts",
+    "testProducerWorkflow": "tsx --test server/producerWorkflow.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
