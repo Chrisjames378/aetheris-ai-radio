@@ -78,3 +78,16 @@ test('authenticated ingest dependencies hand a durable master through the playba
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+
+test('runtime rejects station aliases that have no playback worker', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'aetheris-runtime-station-map-'));
+  const runtime = createBroadcastRuntime(options(directory));
+  try {
+    assert.equal(await runtime.upload.dependencies.authorize('owner-01', 'witchhouse'), true);
+    assert.equal(await runtime.upload.dependencies.authorize('owner-01', 'station-01'), false);
+    assert.equal(await runtime.upload.dependencies.authorize('owner-01', 'drum-and-bass'), false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
