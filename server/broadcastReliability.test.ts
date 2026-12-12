@@ -170,3 +170,43 @@ test('encoder failure is handled once and only by the active open process', () =
   assert.equal(shouldHandleEncoderFailure(true, true, false), false);
   assert.equal(shouldHandleEncoderFailure(true, false, true), false);
 });
+
+
+test('encoder stability boundary is exact and rejects invalid clocks', () => {
+  assert.equal(hasEncoderBeenStable(0, 9_999), false);
+  assert.equal(hasEncoderBeenStable(0, 10_000), true);
+  assert.equal(hasEncoderBeenStable(500, 10_499), false);
+  assert.equal(hasEncoderBeenStable(500, 10_500), true);
+  assert.throws(() => hasEncoderBeenStable(Number.NaN, 10_000));
+  assert.throws(() => hasEncoderBeenStable(1_000, Number.POSITIVE_INFINITY));
+  assert.throws(() => hasEncoderBeenStable(1_000, 2_000, Number.NaN));
+});
+
+test('station recovery policy enforces zero, one and multiple attempt limits', () => {
+  assert.equal(shouldRecoverStationRender(3, 0, 3, 1), true);
+  assert.equal(shouldRecoverStationRender(3, 1, 3, 1), false);
+  assert.equal(shouldRecoverStationRender(3, 0, 3, 0), false);
+  assert.equal(shouldRecoverStationRender(3, 1, 3, 2), true);
+  assert.equal(shouldRecoverStationRender(2, 0, 3, 2), false);
+  assert.throws(() => shouldRecoverStationRender(3, 0, 0, 1));
+  assert.throws(() => shouldRecoverStationRender(3, 0, 3, -1));
+});
+
+test('encoder recovery exhaustion is deterministic at the configured boundary', () => {
+  assert.equal(decideEncoderRecovery(2, 2, 3), 'retry');
+  assert.equal(decideEncoderRecovery(2, 3, 3), 'exhausted');
+  assert.equal(decideEncoderRecovery(2, 20, 3), 'exhausted');
+  assert.throws(() => decideEncoderRecovery(1, 0, 0));
+  assert.throws(() => decideEncoderRecovery(1, 0, 21));
+});
+
+test('encoder failure ownership prevents duplicate and post-close recovery', () => {
+  const currentOpen = { current: true, handled: false, closed: false };
+  assert.equal(shouldHandleEncoderFailure(currentOpen.current, currentOpen.handled, currentOpen.closed), true);
+  currentOpen.handled = true;
+  assert.equal(shouldHandleEncoderFailure(currentOpen.current, currentOpen.handled, currentOpen.closed), false);
+  currentOpen.handled = false;
+  currentOpen.closed = true;
+  assert.equal(shouldHandleEncoderFailure(currentOpen.current, currentOpen.handled, currentOpen.closed), false);
+  assert.equal(shouldHandleEncoderFailure(false, false, false), false);
+});
