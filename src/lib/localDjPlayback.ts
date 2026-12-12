@@ -127,7 +127,7 @@ export class LocalDjPlaybackEngine {
   private timer: ReturnType<typeof setInterval> | null = null;
   private baseTime = 0;
   private schedule: LocalDjScheduleEntry[] = [];
-  private tracks: LocalDjTrack[] = [];\n  private decodedSampleCount = 0;\n  private appendInProgress = false;
+  private tracks: LocalDjTrack[] = [];\n  private decodedSampleCount = 0;\n  private decodedSampleCounts: number[] = [];\n  private appendInProgress = false;
   private callback: PlaybackCallback;
   private snapshot: LocalDjPlaybackSnapshot = {
     status: 'idle', currentTrackId: null, currentTrackTitle: null,
@@ -172,7 +172,7 @@ export class LocalDjPlaybackEngine {
         return calculatePlaybackRmsGain(Array.from({ length: buffer.numberOfChannels }, (_, channel) => buffer.getChannelData(channel)));
       });
       const schedule = buildLocalDjSchedule(decoded.map((buffer, index) => ({ id: tracks[index].id, durationSeconds: buffer.duration, gain: gains[index] })), overlapSeconds);
-      this.decodedSampleCount = totalSamples;\n      const baseTime = context.currentTime + 0.15;
+      this.decodedSampleCount = totalSamples;\n      this.decodedSampleCounts = decoded.map((buffer) => buffer.length * buffer.numberOfChannels);\n      const baseTime = context.currentTime + 0.15;
       const masterGain = context.createGain();
       masterGain.gain.setValueAtTime(1, baseTime);
       const outputGain = context.createGain();
@@ -221,7 +221,7 @@ export class LocalDjPlaybackEngine {
       };
       context.addEventListener('statechange', this.contextStateHandler);
       this.timer = setInterval(() => this.updatePosition(baseTime), 250);
-      this.attachFinalSourceHandler(this.sources[this.sources.length - 1], context);
+      for (const source of this.sources) this.attachSourceCleanupHandler(source, context);\n      this.attachFinalSourceHandler(this.sources[this.sources.length - 1], context);
     } catch (error) {
       await this.stop();
       this.emit({ status: 'error', message: error instanceof Error ? error.message : 'Could not start local DJ playback.' });
@@ -229,6 +229,29 @@ export class LocalDjPlaybackEngine {
     }
   }
 
+
+
+  private attachSourceCleanupHandler(source: AudioBufferSourceNode, context: AudioContext): void {
+    source.addEventListener('ended', () => {
+      if (this.context !== context) return;
+      const index = this.sources.indexOf(source);
+      // The final source owns session completion; older sources are pruned
+      // once their crossfade has completed to keep the rolling queue bounded.
+      if (index < 0 || index === this.sources.length - 1) return;
+      this.sources.splice(index, 1);
+      try { source.disconnect(); } catch { /* already disconnected */ }
+      const gain = this.gains[index];
+      if (gain) {
+        try { gain.disconnect(); } catch { /* already disconnected */ }
+        this.gains.splice(index, 1);
+      }
+      this.schedule.splice(index, 1);
+      this.tracks.splice(index, 1);
+      const releasedSamples = this.decodedSampleCounts.splice(index, 1)[0] ?? 0;
+      this.decodedSampleCount = Math.max(0, this.decodedSampleCount - releasedSamples);
+      this.emit({ trackCount: this.tracks.length });
+    }, { once: true });
+  }
 
   private attachFinalSourceHandler(source: AudioBufferSourceNode, context: AudioContext): void {
     source.addEventListener('ended', () => {
