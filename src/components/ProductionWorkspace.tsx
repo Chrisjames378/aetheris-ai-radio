@@ -231,7 +231,7 @@ export function ProductionWorkspace() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div><h3 className="text-sm font-semibold text-white">10-band graphic equalizer</h3><p className="text-[11px] text-[#84909E]">Ten peaking-filter bands · ±12 dB · processed into a new WAV revision</p></div>
           <select aria-label="Equalizer preset" value={eqPreset} onChange={(event)=>{setEqPreset(event.target.value);setEqGains([...(EQUALIZER_PRESETS[event.target.value]??EQUALIZER_PRESETS.Flat)]);}} className="rounded-md border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white">
-            {Object.keys(EQUALIZER_PRESETS).map((name)=><option key={name} value={name}>{name}</option>)}
+            <option value="Custom" disabled>Custom</option>{Object.keys(EQUALIZER_PRESETS).map((name)=><option key={name} value={name}>{name}</option>)}
           </select>
         </div>
         <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-5">
