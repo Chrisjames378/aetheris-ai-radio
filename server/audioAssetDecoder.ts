@@ -100,8 +100,14 @@ export async function decodeBroadcastAudio(
       }
       chunks.push(Buffer.from(chunk));
     });
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr.on('data', () => {
+      // Drain diagnostics without retaining untrusted decoder output.
     });
+    const onStreamError = () => {
+      if (!settled) finish(new AudioDecodeError('PROCESS_ERROR'));
+    };
+    child.stdout.on('error', onStreamError);
+    child.stderr.on('error', onStreamError);
     child.stdin.on('error', () => {
       if (!settled) finish(new AudioDecodeError('PROCESS_ERROR'));
     });
