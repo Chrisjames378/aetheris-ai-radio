@@ -161,6 +161,7 @@ export class AutomaticBroadcastQueueController {
   private inFlight = false;
   private disposed = false;
   private exhausted = false;
+  private failed = false;
   private lastPlayedTrackId: string | null = null;
   private status: AutomaticBroadcastQueueStatus = { state: 'idle', appendedCount: 0, message: 'Automatic queue controller ready.' };
   private readonly lowWaterMark: number;
@@ -205,7 +206,7 @@ export class AutomaticBroadcastQueueController {
       this.lastPlayedTrackId = snapshot.currentTrackId;
       this.replenisher.recordPlayed(snapshot.currentTrackId);
     }
-    if (snapshot.status !== 'playing' || this.inFlight || this.exhausted || snapshot.trackCount > this.lowWaterMark) return;
+    if (snapshot.status !== 'playing' || this.inFlight || this.exhausted || this.failed || snapshot.trackCount > this.lowWaterMark) return;
     const queuedIds = this.playback.getQueuedTrackIds();
     const capacity = Math.min(this.targetQueueSize - queuedIds.length, MAX_QUEUE_TRACKS - queuedIds.length);
     if (capacity < 1) return;
@@ -223,6 +224,7 @@ export class AutomaticBroadcastQueueController {
       if (this.disposed) return;
       this.setStatus({ state: 'appended', appendedCount: batch.tracks.length, message: `Added ${batch.tracks.length} track(s) to the live queue.` });
     } catch (error) {
+      this.failed = true;
       if (!this.disposed) this.setStatus({
         state: 'error',
         appendedCount: 0,
