@@ -3,7 +3,7 @@ import test from 'node:test';
 import { evaluateProducerGate } from '../src/lib/producerQualityGates.ts';
 import { validateAudioAssetManifest } from '../src/lib/audioAssetManifest.ts';
 import { planQueueTransition } from '../src/lib/djQueuePlanner.ts';
-import { reduceContinuity, shouldAttemptReconnect } from '../src/lib/broadcastContinuity.ts';
+import { reduceContinuity, shouldAttemptReconnect, type ContinuitySnapshot } from '../src/lib/broadcastContinuity.ts';
 import { assessMobileAudioReadiness } from '../src/lib/mobileAudioReadiness.ts';
 
 test('producer gate requires explicit verified evidence', () => {
@@ -24,7 +24,7 @@ test('DJ transition caps overlap to 12 seconds and a quarter of each track', () 
   assert.equal(plan.energyDelta, 0.3);
 });
 test('continuity policy retries within bound and resets after recovery', () => {
-  let state = { state:'playing' as const, consecutiveFailures:0 };
+  let state: ContinuitySnapshot = { state:'playing', consecutiveFailures:0 };
   state = reduceContinuity(state, 'stream-error', 'encoder stalled');
   assert.equal(shouldAttemptReconnect(state, 2), true);
   state = reduceContinuity(state, 'retry-succeeded');
