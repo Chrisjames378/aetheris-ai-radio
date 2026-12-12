@@ -47,6 +47,7 @@ export function ProductionWorkspace() {
   const djPlayerRef = useRef<LocalDjPlaybackEngine|null>(null);
   const autoQueueControllerRef = useRef<AutomaticBroadcastQueueController|null>(null);
   const [autoQueueEnabled,setAutoQueueEnabled] = useState(false);
+  const [djReplenishmentGenre,setDjReplenishmentGenre] = useState('');
   const [autoQueueStatus,setAutoQueueStatus] = useState<AutomaticBroadcastQueueStatus>({state:'idle',appendedCount:0,message:'Automatic queue is off.'});
   const [djPlayback,setDjPlayback] = useState<LocalDjPlaybackSnapshot>({status:'idle',currentTrackId:null,currentTrackTitle:null,positionSeconds:0,durationSeconds:0,trackIndex:0,trackCount:0,message:'Ready to play local library tracks.'});
 
@@ -66,6 +67,7 @@ export function ProductionWorkspace() {
 
   const project = projects.find((item) => item.id === selectedId) ?? null;
   const projectTracks = useMemo(() => tracks.filter((track) => track.projectId === selectedId), [tracks,selectedId]);
+  const availableDjGenres = useMemo(() => [...new Set(projectTracks.map((track)=>track.genre.trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b)), [projectTracks]);
   const automaticQueue = useMemo(() => planAutomaticDjQueue(projectTracks.map((track) => ({
     id: track.id, title: track.title, tempoBpm: track.tempoBpm, key: track.key,
     energy: djEnergyByTrack[track.id] ?? null, durationSeconds: track.durationSeconds, genre: track.genre,
@@ -82,7 +84,7 @@ export function ProductionWorkspace() {
     try {
       await player.start(queue.map((track)=>({id:track.id,title:track.title,audioBlob:track.audioBlob})),Math.min(8,crossfadeOverlap),matchDjLevels);
       if (autoQueueEnabled) {
-        const replenisher = new BroadcastQueueReplenisher();
+        const replenisher = new BroadcastQueueReplenisher({genre: djReplenishmentGenre || undefined});
         autoQueueControllerRef.current = new AutomaticBroadcastQueueController(player, replenisher, {
           lowWaterMark: 2, targetQueueSize: 8, overlapSeconds: Math.min(8,crossfadeOverlap), matchLevels: matchDjLevels,
           onStatus: setAutoQueueStatus,
@@ -436,6 +438,9 @@ export function ProductionWorkspace() {
           </div>
           <p className="mt-2 text-xs text-white">{djPlayback.currentTrackTitle ?? djPlayback.message}</p>
           {djPlayback.durationSeconds>0 && <div className="mt-2"><div className="h-1.5 overflow-hidden rounded bg-white/10"><div className="h-full bg-emerald-400" style={{width:`${Math.min(100,djPlayback.positionSeconds/djPlayback.durationSeconds*100)}%`}}/></div><p className="mt-1 text-[10px] text-[#84909E] tabular-nums">{Math.floor(djPlayback.positionSeconds)}s / {Math.floor(djPlayback.durationSeconds)}s · Track {Math.min(djPlayback.trackIndex+1,djPlayback.trackCount)} of {djPlayback.trackCount}</p></div>}
+          <label className="mt-3 block text-[11px] text-[#B7C1CC]">Automatic top-up genre
+            <select aria-label="Automatic queue genre" value={djReplenishmentGenre} disabled={djPlayback.status==='playing'||djPlayback.status==='paused'||djPlayback.status==='preparing'} onChange={(event)=>setDjReplenishmentGenre(event.target.value)} className="mt-1 w-full rounded-md border border-white/10 bg-[#0B0D11] px-2 py-2 text-xs text-white"><option value="">All eligible genres</option>{availableDjGenres.map((genre)=><option key={genre} value={genre}>{genre}</option>)}</select>
+          </label>
           <label className="mt-3 flex items-start gap-2 text-[11px] text-[#B7C1CC]"><input type="checkbox" checked={autoQueueEnabled} disabled={djPlayback.status==='playing'||djPlayback.status==='paused'||djPlayback.status==='preparing'} onChange={(event)=>setAutoQueueEnabled(event.target.checked)} className="mt-0.5 accent-emerald-400"/><span><strong className="text-emerald-100">Automatically replenish queue</strong><span className="block text-[10px] text-[#84909E]">Opt in to append approved/on-air masters with broadcast or commercial permission when two tracks remain. This is local playback, not a public station stream.</span></span></label>
           <p className="mt-2 text-[10px] text-[#9FB4C8]" role="status">{autoQueueStatus.message}{autoQueueStatus.error ? ` · ${autoQueueStatus.error}` : ''}</p>
           <label className="mt-3 block text-[11px] text-[#B7C1CC]">Master volume · {Math.round(djMasterVolume*100)}%
