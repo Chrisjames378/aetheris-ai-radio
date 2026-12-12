@@ -35,7 +35,7 @@ interface GeneratedTrack {
 const FIELD_CLASS = 'w-full rounded-md border border-white/12 bg-[#0B0D11] px-3 py-2 text-sm text-[#F1F3F5] outline-none focus:border-amber-500/60';
 const LABEL_CLASS = 'mb-1.5 block text-xs font-medium text-[#AEB6C2]';
 
-export function MusicCreatorView() {
+export function MusicCreatorView({ onOpenProducer }: { onOpenProducer?: () => void }) {
   const [providerStatus, setProviderStatus] = useState<ProviderStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [title, setTitle] = useState('Neon Afterglow');
@@ -311,6 +311,7 @@ export function MusicCreatorView() {
               <button type="button" disabled={isSavingLocal} onClick={() => void handleSaveToLibrary()} className="inline-flex items-center gap-2 rounded-md border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-100 hover:bg-amber-500/20 disabled:opacity-50"><HardDrive className="h-4 w-4" aria-hidden="true" />{isSavingLocal ? 'Saving locally…' : 'Save to this device’s Library'}</button>
               <button type="button" disabled={isSavingLocal} onClick={() => void handleStartProduction()} className="inline-flex items-center gap-2 rounded-md border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-100 hover:bg-emerald-500/20 disabled:opacity-50">{isSavingLocal ? 'Building project…' : 'Start production + save master'}</button>
               {localSaveMessage && <div role="status" className="text-xs text-emerald-300">{localSaveMessage}</div>}
+              {localSaveMessage?.startsWith('Production project created') && onOpenProducer && <button type="button" onClick={onOpenProducer} className="rounded-md border border-white/15 px-3 py-2 text-xs text-white hover:border-amber-400/40">Open Producer workspace</button>}
               {localSaveError && <div role="alert" className="text-xs text-red-300">{localSaveError}</div>}
               {track.generatedText && <div className="rounded-md border border-white/8 bg-[#0B0D11] p-3"><div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-[#9AA4B2]">Provider text output · lyrics/structure, not audio</div><pre className="max-h-56 overflow-auto whitespace-pre-wrap text-xs leading-relaxed text-[#C7CED8]">{track.generatedText}</pre></div>}
             </div>
