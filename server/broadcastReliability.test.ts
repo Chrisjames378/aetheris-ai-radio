@@ -6,6 +6,7 @@ import {
   evaluateBroadcastReadiness,
   isBroadcastHeartbeatStale,
   reduceBroadcastReliability,
+  recordStationRenderOutcome,
 } from './broadcastReliability.ts';
 
 test('broadcast cannot become live until readiness is confirmed', () => {
@@ -69,4 +70,48 @@ test('stale and out-of-order timestamps are rejected', () => {
   const state = createBroadcastReliabilityState(100);
   assert.throws(() => reduceBroadcastReliability(state, { type: 'HEARTBEAT', at: 99 }));
   assert.throws(() => isBroadcastHeartbeatStale(101, 100));
+});
+
+
+test('station render faults are isolated, counted and log-rate-limited', () => {
+  const first = recordStationRenderOutcome(null, {
+    type: 'failure', at: 1_000, reason: 'synth render failed',
+  });
+  assert.equal(first.shouldLog, true);
+  assert.equal(first.health.totalFailures, 1);
+  assert.equal(first.health.consecutiveFailures, 1);
+  const second = recordStationRenderOutcome(first.health, {
+    type: 'failure', at: 2_000, reason: 'synth render failed again',
+  });
+  assert.equal(second.shouldLog, false);
+  assert.equal(second.health.totalFailures, 2);
+  assert.equal(second.health.consecutiveFailures, 2);
+  assert.equal(second.health.lastLoggedAt, 1_000);
+  const third = recordStationRenderOutcome(second.health, {
+    type: 'failure', at: 31_000, reason: 'x'.repeat(300),
+  });
+  assert.equal(third.shouldLog, true);
+  assert.equal(third.health.lastLoggedAt, 31_000);
+  assert.equal(third.health.lastError?.length, 200);
+});
+
+test('station render success clears consecutive failures without erasing history', () => {
+  const failed = recordStationRenderOutcome(null, {
+    type: 'failure', at: 1_000, reason: 'temporary failure',
+  }).health;
+  const recovered = recordStationRenderOutcome(failed, { type: 'success' });
+  assert.equal(recovered.health.totalFailures, 1);
+  assert.equal(recovered.health.consecutiveFailures, 0);
+  assert.equal(recovered.health.lastFailureAt, 1_000);
+  assert.equal(recovered.health.lastError, null);
+  assert.equal(recovered.shouldLog, false);
+});
+
+test('station render health rejects invalid timestamps and log intervals', () => {
+  assert.throws(() => recordStationRenderOutcome(null, {
+    type: 'failure', at: -1, reason: 'bad time',
+  }));
+  assert.throws(() => recordStationRenderOutcome(null, {
+    type: 'failure', at: 1, reason: 'bad interval',
+  }, -1));
 });
