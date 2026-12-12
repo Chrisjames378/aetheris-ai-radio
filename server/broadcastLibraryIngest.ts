@@ -44,7 +44,8 @@ export interface BroadcastMasterAsset {
 }
 
 export interface BroadcastAssetStore {
-  put(asset: BroadcastMasterAsset, bytes: Uint8Array): Promise<void>;
+  /** Returns true only when this call created the object; retries return false. */
+  put(asset: BroadcastMasterAsset, bytes: Uint8Array): Promise<boolean>;
   delete(assetId: string): Promise<void>;
 }
 
@@ -164,8 +165,9 @@ export async function ingestBroadcastMaster(
     ingestedAt: now.toISOString(),
   };
 
+  let newlyStored = false;
   try {
-    await dependencies.store.put(asset, input.bytes);
+    newlyStored = await dependencies.store.put(asset, input.bytes);
   } catch {
     throw new BroadcastIngestError('Broadcast asset storage failed; the track was not queued.', 'STORAGE_FAILED');
   }
@@ -174,7 +176,8 @@ export async function ingestBroadcastMaster(
     await dependencies.stationQueue.enqueue(stationId, asset, idempotencyKey);
   } catch {
     try {
-      await dependencies.store.delete(assetId);
+      // Never remove a pre-existing object that an earlier successful queue item may reference.
+      if (newlyStored) await dependencies.store.delete(assetId);
     } catch {
       // Keep the queue failure as the primary error; orphan cleanup is observable to the adapter.
     }
