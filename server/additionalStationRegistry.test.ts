@@ -25,6 +25,24 @@ test('bootstraps four complete independent station states and operational record
   assert.equal(INITIAL_PATCHES.future_garage.steps.kick[0], 1);
 });
 
+test('station rhythm patterns are genre-specific and bounded', () => {
+  const result = createAdditionalStationBootstrap(INITIAL_PATCHES.future_garage, 2000);
+  const dnb = result.stations.drum_and_bass.currentPatch.steps;
+  const dubstep = result.stations.dubstep.currentPatch.steps;
+  const chill = result.stations.chill.currentPatch.steps;
+  for (const station of Object.values(result.stations)) {
+    const steps = station.currentPatch.steps;
+    assert.equal(steps.kick.length, 16);
+    assert.equal(steps.snare.length, 16);
+    assert.equal(steps.hat.length, 16);
+    assert.ok([...steps.kick, ...steps.snare, ...steps.hat].every((value) => value >= 0 && value <= 1));
+  }
+  assert.notDeepEqual(dnb.kick, dubstep.kick);
+  assert.notDeepEqual(dubstep.kick, chill.kick);
+  assert.ok(dnb.snare.filter((value) => value > 0).length >= 2);
+  assert.ok(chill.kick.every((value) => value <= 0.45));
+});
+
 test('rejects invalid bootstrap timestamps', () => {
   assert.throws(() => createAdditionalStationBootstrap(INITIAL_PATCHES.wave, -1), /timestamp/);
 });
