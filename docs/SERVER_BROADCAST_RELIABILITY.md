@@ -12,7 +12,9 @@ This module is a provider- and transport-independent reliability policy. It is d
 - Any active lifecycle can be explicitly stopped.
 
 ## Safety and operational rules
-- Recovery is bounded (five attempts by default) with exponential backoff capped at 30 seconds.
+- The lifecycle policy supports bounded recovery (five attempts by default) with exponential backoff capped at 30 seconds.
+- The live shared MP3 encoder now has station-local crash recovery: while listeners remain connected it retries up to five times with 1, 2, 4, 8 and 16 second delays. It does not restart when the station has no MP3 listeners, and an explicit fresh listener session can reset an exhausted retry budget.
+- MP3 process errors and exits are recorded; retry exhaustion is exposed as a delivery-health flag. This recovery is limited to the shared MP3 encoder, not OGG per-client encoders, WAV delivery, or the entire station synthesizer.
 - Events require monotonic timestamps; error text is capped at 240 characters.
 - A heartbeat is stale only when age is strictly greater than the timeout.
 - A lifecycle state is not proof that listeners received audible audio. Production monitoring must separately observe encoder output, stream writes, client delivery and audio continuity.
@@ -36,5 +38,8 @@ The existing `GET /api/streams/status` response now includes a `pipeline` object
 - `totalHttpListeners`: currently attached HTTP listeners.
 - `renderedStationCount`: channels with at least one rendered second.
 - per-station rendered duration, listener count, encoder flags, RMS and sample peak.
+- per-station delivery counters for WAV blocks, MP3 chunks and OGG chunks skipped under client backpressure, plus encoder input blocks skipped.
+- per-station MP3 encoder restart/failure counts, current retry attempts and retry-exhaustion status.
+- scheduler tick count, missed-deadline count, last tick timestamp and maximum observed scheduling lag.
 
 These are operational observations, not proof of listener-side audibility or uninterrupted delivery. The endpoint remains read-only; no new restart or deployment control is exposed.
