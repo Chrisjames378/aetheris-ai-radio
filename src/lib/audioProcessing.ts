@@ -120,11 +120,11 @@ export function processPcmAudio(
     for (let index = 0; index < frameCount; index += 1) {
       let envelope = 1;
       if (fadeInFrames > 0 && index < fadeInFrames) {
-        envelope = Math.min(envelope, index / fadeInFrames);
+        envelope = Math.min(envelope, fadeInFrames <= 1 ? 1 : index / (fadeInFrames - 1));
       }
       const remaining = frameCount - 1 - index;
       if (fadeOutFrames > 0 && remaining < fadeOutFrames) {
-        envelope = Math.min(envelope, remaining / fadeOutFrames);
+        envelope = Math.min(envelope, fadeOutFrames <= 1 ? 1 : remaining / (fadeOutFrames - 1));
       }
       const sample = Number.isFinite(source[index]) ? source[index] : 0;
       target[index] = Math.max(-1, Math.min(1, sample * gain * envelope));
