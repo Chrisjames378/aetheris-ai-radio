@@ -310,3 +310,89 @@ test('WAV listener can disconnect and reconnect to the running station', { timeo
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+
+
+const ffmpegAvailableForStreamTests = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
+
+for (const codecCase of [
+  { format: 'mp3' as const, contentType: 'audio/mpeg', minimumBytes: 1024, signature: 'mp3' as const },
+  { format: 'ogg' as const, contentType: 'audio/ogg', minimumBytes: 256, signature: 'ogg' as const },
+]) {
+  test(`${codecCase.format.toUpperCase()} listener receives real FFmpeg-encoded station audio`, {
+    skip: !ffmpegAvailableForStreamTests,
+    timeout: 20_000,
+  }, async () => {
+    const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
+    const app = express();
+    app.get('/stream', (req, res) => {
+      pipeline.attachHttpStream(
+        'witchhouse',
+        req as unknown as Request,
+        res as unknown as Response,
+        codecCase.format,
+        'Nocturne Veil',
+        'WitchHouse',
+      );
+    });
+    const server = createServer(app);
+    let client: ClientRequest | undefined;
+    let response: IncomingMessage | undefined;
+    pipeline.start();
+
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      assert.ok(address && typeof address !== 'string');
+      const ready = new Promise<IncomingMessage>((resolve, reject) => {
+        client = httpGet({ host: '127.0.0.1', port: address.port, path: '/stream' }, resolve);
+        client.setTimeout(8_000, () => reject(new Error(`${codecCase.format} listener request timed out`)));
+        client.once('error', reject);
+      });
+      response = await ready;
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.headers['content-type'], codecCase.contentType);
+      assert.equal(response.headers['x-aetheris-station'], 'witchhouse');
+      if (codecCase.format === 'mp3') assert.equal(response.headers['icy-br'], '192');
+      if (codecCase.format === 'ogg') assert.equal(response.headers['icy-br'], '128');
+
+      const captured = await new Promise<Buffer>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        let length = 0;
+        const timer = setTimeout(() => reject(new Error(`${codecCase.format} listener produced no encoded audio`)), 12_000);
+        response!.on('data', (chunk: Buffer) => {
+          chunks.push(Buffer.from(chunk));
+          length += chunk.length;
+          if (length >= codecCase.minimumBytes) {
+            clearTimeout(timer);
+            resolve(Buffer.concat(chunks));
+          }
+        });
+        response!.once('error', (error) => {
+          clearTimeout(timer);
+          reject(error);
+        });
+      });
+      assert.ok(captured.length >= codecCase.minimumBytes);
+      if (codecCase.signature === 'ogg') {
+        assert.equal(captured.toString('ascii', 0, 4), 'OggS', 'Ogg stream must begin with an Ogg page');
+      } else {
+        let hasMpegFrameSync = false;
+        for (let i = 0; i < captured.length - 1; i += 1) {
+          if (captured[i] === 0xff && (captured[i + 1] & 0xe0) === 0xe0) {
+            hasMpegFrameSync = true;
+            break;
+          }
+        }
+        assert.equal(hasMpegFrameSync, true, 'MP3 output must contain a valid MPEG frame sync');
+      }
+      assert.equal(pipeline.getTelemetryMap().witchhouse.activeHttpListeners, 1);
+    } finally {
+      client?.destroy();
+      response?.destroy();
+      pipeline.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+}
