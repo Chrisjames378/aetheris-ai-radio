@@ -9,10 +9,31 @@ pass() { printf 'PASS  %s\n' "$1"; }
 
 check_json() {
   local path="$1"
-  local code
-  code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --connect-timeout 10 --max-time 30 "$BASE_URL$path")" || fail "$path request failed"
-  [[ "$code" == "200" ]] || fail "$path returned HTTP $code (expected 200)"
-  pass "$path returned HTTP 200"
+  local body
+  body="$(curl --fail --silent --show-error --connect-timeout 10 --max-time 30 "$BASE_URL$path")" || fail "$path request failed"
+  printf '%s' "$body" | node -e '
+    const path = process.argv[1];
+    let data;
+    try {
+      data = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    } catch {
+      console.error("Response was not valid JSON");
+      process.exit(1);
+    }
+    if (path === "/api/health" && data.ok !== true) {
+      console.error("Health endpoint did not report ok=true");
+      process.exit(1);
+    }
+    if (path === "/api/streams/status" && data.ok !== true) {
+      console.error("Stream status endpoint did not report ok=true");
+      process.exit(1);
+    }
+    if (path === "/api/ai/models/status" && (!Array.isArray(data.tasks) || data.provider !== "Google Gemini")) {
+      console.error("AI model telemetry response is missing its provider or task routes");
+      process.exit(1);
+    }
+  ' "$path" || fail "$path returned invalid or unhealthy JSON"
+  pass "$path returned valid healthy JSON"
 }
 
 check_audio() {
