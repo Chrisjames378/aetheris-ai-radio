@@ -1,5 +1,5 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
-import { calculateBroadcastRetryDelay, decideEncoderRecovery, isCurrentEncoderProcess, shouldHandleEncoderFailure, hasEncoderBeenStable, recordStationRenderOutcome, shouldRecoverStationRender, isStationAudioSilent, createStationSilenceMonitorState, updateStationSilenceMonitor, type StationSilenceMonitorState, type StationRenderHealth } from './broadcastReliability.ts';
+import { calculateBroadcastRetryDelay, decideEncoderRecovery, isCurrentEncoderProcess, shouldHandleEncoderFailure, hasEncoderBeenStable, recordStationRenderOutcome, shouldRecoverStationRender, isStationAudioSilent, createStationSilenceMonitorState, updateStationSilenceMonitor, shouldRecoverSilentStation, type StationSilenceMonitorState, type StationRenderHealth } from './broadcastReliability.ts';
 import type { Request, Response } from 'express';
 import { normToParamValue } from '../src/audio/automationConfig.ts';
 import {
@@ -1547,7 +1547,11 @@ export class AudioStreamPipeline {
             this.scratchBR
           );
           const deliveryHealth = channel.getDeliveryHealth();
-          if (deliveryHealth.sustainedAudioSilence && channel.getTelemetry().activeHttpListeners > 0) {
+          if (shouldRecoverSilentStation(
+            deliveryHealth.sustainedAudioSilence,
+            channel.getTelemetry().activeHttpListeners,
+            this.stationSilenceRecoveryAttempts.has(stationId),
+          )) {
             if (!this.stationSilenceRecoveryAttempts.has(stationId)) {
               this.stationSilenceRecoveryAttempts.add(stationId);
               channel.recoverRenderState();
