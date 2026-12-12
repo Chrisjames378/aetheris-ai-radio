@@ -9,6 +9,7 @@ import {
   WorldRegionId,
 } from '../src/types/radio.ts';
 import { DEFAULT_SPATIAL_BY_GENRE } from '../src/audio/spatialConfig.ts';
+import { ADDITIONAL_STATION_PROFILES } from '../src/lib/stationProfiles.ts';
 
 // The H-001..H-512 records are logical specialist roles. Live model inference is multiplexed through server/modelRouter.ts; they are not 512 independent hosted LLM instances.
 const CLUSTERS: ModelCluster[] = [
@@ -25,6 +26,7 @@ const STATIONS: StationGenre[] = [
   'wave',
   'future_garage',
   'progressive_trance',
+  ...ADDITIONAL_STATION_PROFILES.map((profile) => profile.id),
 ];
 
 const PREFIXES = [
