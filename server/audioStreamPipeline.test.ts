@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import express from 'express';
 import { createServer, get as httpGet, type IncomingMessage, type ClientRequest } from 'node:http';
