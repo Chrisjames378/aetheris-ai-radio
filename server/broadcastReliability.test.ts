@@ -15,6 +15,7 @@ import {
   updateStationSilenceMonitor,
   reduceBroadcastReliability,
   recordStationRenderOutcome,
+  shouldRecoverSilentStation,
 } from './broadcastReliability.ts';
 
 test('broadcast cannot become live until readiness is confirmed', () => {
@@ -256,4 +257,13 @@ test('sustained silence monitor rejects invalid thresholds and state', () => {
   assert.throws(() => updateStationSilenceMonitor(state, -18, { sustainedBlocks: 0 }));
   assert.throws(() => updateStationSilenceMonitor(state, -18, { clearAfterAudibleBlocks: -1 }));
   assert.throws(() => updateStationSilenceMonitor({ ...state, silentBlocks: -1 }, -18));
+});
+
+
+test('sustained silence recovery requires listeners and is limited to once per episode', () => {
+  assert.equal(shouldRecoverSilentStation(false, 3, false), false, 'brief silence must not trigger recovery');
+  assert.equal(shouldRecoverSilentStation(true, 0, false), false, 'do not rebuild when nobody is listening');
+  assert.equal(shouldRecoverSilentStation(true, 2, false), true, 'recover sustained silence for active listeners');
+  assert.equal(shouldRecoverSilentStation(true, 2, true), false, 'do not loop recovery during one silence episode');
+  assert.throws(() => shouldRecoverSilentStation(true, -1, false));
 });
