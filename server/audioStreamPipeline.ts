@@ -1,5 +1,5 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
-import { calculateBroadcastRetryDelay, isCurrentEncoderProcess, recordStationRenderOutcome, type StationRenderHealth } from './broadcastReliability.ts';
+import { calculateBroadcastRetryDelay, decideEncoderRecovery, isCurrentEncoderProcess, recordStationRenderOutcome, type StationRenderHealth } from './broadcastReliability.ts';
 import type { Request, Response } from 'express';
 import { normToParamValue } from '../src/audio/automationConfig.ts';
 import {
@@ -988,7 +988,9 @@ class StationStreamChannel {
       failureHandled = true;
       client.proc = null;
       this.oggEncoderFailureCount += 1;
-      if (client.restartAttempts >= 5) {
+      const recoveryDecision = decideEncoderRecovery(client.closed ? 0 : 1, client.restartAttempts);
+      if (recoveryDecision === 'no-listeners') return;
+      if (recoveryDecision === 'exhausted') {
         client.restartExhausted = true;
         this.oggEncoderRecoveryExhaustedCount += 1;
         client.closed = true;
@@ -1081,8 +1083,9 @@ class StationStreamChannel {
       } catch {
         // Process may already have exited or failed to spawn.
       }
-      if (this.mp3Clients.size === 0) return;
-      if (this.mp3RestartAttempts >= 5) {
+      const recoveryDecision = decideEncoderRecovery(this.mp3Clients.size, this.mp3RestartAttempts);
+      if (recoveryDecision === 'no-listeners') return;
+      if (recoveryDecision === 'exhausted') {
         this.mp3RestartExhausted = true;
         console.error(`[Stream MP3 ${this.stationId}] encoder recovery exhausted: ${reason.slice(0, 160)}`);
         return;
