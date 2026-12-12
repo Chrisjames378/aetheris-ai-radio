@@ -119,3 +119,32 @@ test('decoder rejects a non-zero FFmpeg exit and kills timed-out processes', asy
   );
   assert.equal(stalled.killed, true);
 });
+
+
+test('decoder terminates FFmpeg when decoded PCM exceeds the hard output budget', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const child = new EventEmitter() as import('node:events').EventEmitter & {
+    stdin: InstanceType<typeof PassThrough>;
+    stdout: InstanceType<typeof PassThrough>;
+    stderr: InstanceType<typeof PassThrough>;
+    killed: boolean;
+    kill: () => boolean;
+  };
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.killed = false;
+  child.kill = () => { child.killed = true; return true; };
+  child.stdin.once('finish', () => {
+    child.stdout.write(Buffer.alloc(MAX_DECODED_PCM_BYTES + 4));
+  });
+  await assert.rejects(
+    () => decodeBroadcastAudio(new Uint8Array([1, 2, 3, 4]), 'wav', {
+      spawnProcess: (() => child) as never,
+      timeoutMs: 1_000,
+    }),
+    (error: unknown) => error instanceof AudioDecodeError && error.code === 'OUTPUT_LIMIT',
+  );
+  assert.equal(child.killed, true);
+});
