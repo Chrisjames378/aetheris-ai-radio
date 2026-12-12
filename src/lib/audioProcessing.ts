@@ -1,5 +1,29 @@
+export const EQUALIZER_BANDS = [
+  { frequency: 31, label: '31 Hz' },
+  { frequency: 62, label: '62 Hz' },
+  { frequency: 125, label: '125 Hz' },
+  { frequency: 250, label: '250 Hz' },
+  { frequency: 500, label: '500 Hz' },
+  { frequency: 1000, label: '1 kHz' },
+  { frequency: 2000, label: '2 kHz' },
+  { frequency: 4000, label: '4 kHz' },
+  { frequency: 8000, label: '8 kHz' },
+  { frequency: 16000, label: '16 kHz' },
+] as const;
+
+export type EqualizerGains = number[];
+
+export const EQUALIZER_PRESETS: Record<string, EqualizerGains> = {
+  Flat: [0,0,0,0,0,0,0,0,0,0],
+  Bass: [4,3,2,1,0,0,0,0,0,0],
+  Vocal: [-2,-1,0,1,2,3,2,1,0,-1],
+  Bright: [-1,0,0,0,-1,0,2,3,3,2],
+  Warm: [2,2,1,0,0,-1,-1,-1,0,0],
+};
+
 export interface AudioProcessingOptions {
   gainDb: number;
+  equalizerDb?: EqualizerGains;
   fadeInSeconds: number;
   fadeOutSeconds: number;
 }
@@ -7,6 +31,58 @@ export interface AudioProcessingOptions {
 export interface ProcessedPcm {
   channels: Float32Array[];
   sampleRate: number;
+}
+
+
+interface BiquadCoefficients { b0: number; b1: number; b2: number; a1: number; a2: number; }
+
+function peakingCoefficients(frequency: number, sampleRate: number, gainDb: number, q = 1.1): BiquadCoefficients {
+  const omega = 2 * Math.PI * frequency / sampleRate;
+  const cosine = Math.cos(omega);
+  const alpha = Math.sin(omega) / (2 * q);
+  const amplitude = 10 ** (gainDb / 40);
+  const a0 = 1 + alpha / amplitude;
+  return {
+    b0: (1 + alpha * amplitude) / a0,
+    b1: (-2 * cosine) / a0,
+    b2: (1 - alpha * amplitude) / a0,
+    a1: (-2 * cosine) / a0,
+    a2: (1 - alpha / amplitude) / a0,
+  };
+}
+
+function applyBiquad(input: Float32Array, coefficients: BiquadCoefficients): Float32Array {
+  const output = new Float32Array(input.length);
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let index = 0; index < input.length; index += 1) {
+    const x0 = Number.isFinite(input[index]) ? input[index] : 0;
+    const y0 = coefficients.b0*x0 + coefficients.b1*x1 + coefficients.b2*x2 -
+      coefficients.a1*y1 - coefficients.a2*y2;
+    output[index] = Number.isFinite(y0) ? y0 : 0;
+    x2=x1; x1=x0; y2=y1; y1=output[index];
+  }
+  return output;
+}
+
+export function applyGraphicEqualizer(
+  inputChannels: readonly Float32Array[],
+  sampleRate: number,
+  gainsDb: readonly number[],
+): Float32Array[] {
+  if (gainsDb.length !== EQUALIZER_BANDS.length) throw new Error('The graphic equalizer requires exactly ten bands.');
+  if (!Number.isFinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000) throw new Error('Unsupported equalizer sample rate.');
+  if (gainsDb.some((gain) => !Number.isFinite(gain) || gain < -12 || gain > 12)) {
+    throw new Error('Each equalizer band must be between -12 dB and +12 dB.');
+  }
+  let output = inputChannels.map((channel) => new Float32Array(channel));
+  for (let band = 0; band < EQUALIZER_BANDS.length; band += 1) {
+    const gain = gainsDb[band];
+    const frequency = EQUALIZER_BANDS[band].frequency;
+    if (Math.abs(gain) < 0.001 || frequency >= sampleRate * 0.475) continue;
+    const coefficients = peakingCoefficients(frequency, sampleRate, gain);
+    output = output.map((channel) => applyBiquad(channel, coefficients));
+  }
+  return output;
 }
 
 export function processPcmAudio(
@@ -30,13 +106,16 @@ export function processPcmAudio(
       options.fadeInSeconds + options.fadeOutSeconds > duration) {
     throw new Error('Fade durations must be non-negative and fit inside the track.');
   }
+  const equalizedChannels = options.equalizerDb
+    ? applyGraphicEqualizer(inputChannels, sampleRate, options.equalizerDb)
+    : inputChannels.map((channel) => new Float32Array(channel));
   const requestedGain = 10 ** (options.gainDb / 20);
-  const sourcePeak = inputChannels.reduce((peak, channel) =>
+  const sourcePeak = equalizedChannels.reduce((peak, channel) =>
     channel.reduce((maximum, sample) => Math.max(maximum, Math.abs(Number.isFinite(sample) ? sample : 0)), peak), 0);
   const gain = sourcePeak > 0 ? Math.min(requestedGain, 1 / sourcePeak) : requestedGain;
   const fadeInFrames = Math.round(options.fadeInSeconds * sampleRate);
   const fadeOutFrames = Math.round(options.fadeOutSeconds * sampleRate);
-  const output = inputChannels.map((source) => {
+  const output = equalizedChannels.map((source) => {
     const target = new Float32Array(frameCount);
     for (let index = 0; index < frameCount; index += 1) {
       let envelope = 1;
