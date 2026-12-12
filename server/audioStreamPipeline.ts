@@ -766,6 +766,7 @@ interface OggStreamClient {
 
 class StationStreamChannel {
   public readonly stationId: StationGenre;
+  private readonly spawnEncoder: typeof spawn;
   private activeDeck: PatchSynthDeck;
   private outgoingDeck: PatchSynthDeck | null = null;
   private crossfadeRemaining = 0;
@@ -809,8 +810,9 @@ class StationStreamChannel {
   private oggEncoderFailureCount = 0;
   private oggEncoderRecoveryExhaustedCount = 0;
 
-  constructor(stationId: StationGenre, initialPatch: SynthPatch) {
+  constructor(stationId: StationGenre, initialPatch: SynthPatch, spawnEncoder: typeof spawn) {
     this.stationId = stationId;
+    this.spawnEncoder = spawnEncoder;
     this.activeDeck = new PatchSynthDeck(stationId, initialPatch, 0);
   }
 
@@ -1014,7 +1016,7 @@ class StationStreamChannel {
 
   private startOggEncoder(client: OggStreamClient) {
     if (client.closed || client.res.destroyed || client.res.writableEnded) return;
-    const proc = spawn(
+    const proc = this.spawnEncoder(
       'ffmpeg',
       [
         '-hide_banner', '-loglevel', 'error',
@@ -1477,11 +1479,13 @@ export class AudioStreamPipeline {
   private readonly scratchAR = new Float32Array(BLOCK_FRAMES);
   private readonly scratchBL = new Float32Array(BLOCK_FRAMES);
   private readonly scratchBR = new Float32Array(BLOCK_FRAMES);
+  private readonly spawnEncoder: typeof spawn;
 
-  constructor(initialPatches: Record<StationGenre, SynthPatch>) {
+  constructor(initialPatches: Record<StationGenre, SynthPatch>, spawnEncoder: typeof spawn = spawn) {
+    this.spawnEncoder = spawnEncoder;
     for (const [stationId, patch] of Object.entries(initialPatches)) {
       if (patch) {
-        this.channels.set(stationId, new StationStreamChannel(stationId, patch));
+        this.channels.set(stationId, new StationStreamChannel(stationId, patch, this.spawnEncoder));
       }
     }
   }
@@ -1506,7 +1510,7 @@ export class AudioStreamPipeline {
 
   public addChannel(stationId: StationGenre, initialPatch: SynthPatch) {
     if (!this.channels.has(stationId)) {
-      this.channels.set(stationId, new StationStreamChannel(stationId, initialPatch));
+      this.channels.set(stationId, new StationStreamChannel(stationId, initialPatch, this.spawnEncoder));
     } else {
       this.channels.get(stationId)?.updatePatch(initialPatch);
     }
