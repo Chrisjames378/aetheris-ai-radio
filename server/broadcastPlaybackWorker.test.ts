@@ -4,7 +4,7 @@ import { BroadcastPlaybackWorker } from './broadcastPlaybackWorker.ts';
 import type { DurableBroadcastQueueRecord } from './broadcastDurableAdapters.ts';
 import type { BroadcastMasterAsset } from './broadcastLibraryIngest.ts';
 
-function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?: boolean; clearThrows?: boolean; failThrows?: boolean; wrongQueueStation?: boolean; invalidPcm?: boolean; pcmBytes?: number } = {}) {
+function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?: boolean; clearThrows?: boolean; failThrows?: boolean; completeThrows?: boolean; wrongQueueStation?: boolean; invalidPcm?: boolean; pcmBytes?: number } = {}) {
   let idle = true;
   let clock = 0;
   const claimed: DurableBroadcastQueueRecord = {
@@ -27,7 +27,7 @@ function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?
     } as never,
     queue: {
       claimNext: async () => options.wrongQueueStation ? { ...claimed, stationId: 'other-station' } : claimed,
-      complete: async () => { calls.complete += 1; },
+      complete: async () => { calls.complete += 1; if (options.completeThrows) throw new Error('queue completion write failed'); },
       fail: async () => { calls.fail += 1; if (options.failThrows) throw new Error('disk unavailable'); },
     } as never,
     pipeline: {
@@ -143,4 +143,15 @@ test('playback worker rejects empty, incomplete-frame and over-limit decoded PCM
       assert.equal(f.calls.fail, 1);
     });
   }
+});
+
+
+test('playback worker clears the station handoff and schedules retry when completion persistence fails', async () => {
+  const f = fixture({ completeThrows: true });
+  const result = await f.worker.runOnce('wave');
+  assert.equal(result.status, 'failed');
+  if (result.status === 'failed') assert.match(result.reason, /queue completion write failed/);
+  assert.equal(f.calls.complete, 1);
+  assert.equal(f.calls.cleared, 1);
+  assert.equal(f.calls.fail, 1);
 });
