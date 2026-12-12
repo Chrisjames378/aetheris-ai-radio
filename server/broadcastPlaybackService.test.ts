@@ -89,3 +89,50 @@ test('shutdown during persistence initialization prevents workers starting later
   assert.equal(starts, 0);
   assert.equal(service.isRunning(), false);
 });
+
+
+test('graceful shutdown during persistence initialization prevents a late worker start', async () => {
+  let releaseQueue!: () => void;
+  const queueReady = new Promise<void>((resolve) => { releaseQueue = resolve; });
+  let starts = 0;
+  let drains = 0;
+  const service = new BroadcastPlaybackService({
+    initializeAssetStore: async () => undefined,
+    initializeStationQueue: async () => { await queueReady; },
+    supervisor: {
+      start: () => { starts += 1; },
+      stop: () => undefined,
+      stopAndWait: async () => { drains += 1; return true; },
+      isRunning: () => false,
+    },
+  });
+  const starting = service.start();
+  assert.equal(await service.stopAndWait(100), true);
+  releaseQueue();
+  await starting;
+  assert.equal(starts, 0);
+  assert.equal(drains, 1);
+  assert.equal(service.isRunning(), false);
+});
+
+test('service can retry initialization after a failed first start', async () => {
+  let attempts = 0;
+  let starts = 0;
+  const service = new BroadcastPlaybackService({
+    initializeAssetStore: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('temporary volume mount issue');
+    },
+    initializeStationQueue: async () => undefined,
+    supervisor: {
+      start: () => { starts += 1; },
+      stop: () => undefined,
+      stopAndWait: async () => true,
+      isRunning: () => starts > 0,
+    },
+  });
+  await assert.rejects(service.start(), /temporary volume mount issue/);
+  await service.start();
+  assert.equal(attempts, 2);
+  assert.equal(starts, 1);
+});
