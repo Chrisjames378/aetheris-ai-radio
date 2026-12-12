@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { advanceProducerStage, type ProducerProject } from '../lib/producerWorkflow';
 import { PRODUCER_QUALITY_GATES, evaluateProducerGate, type ProducerGateEvidence } from '../lib/producerQualityGates';
-import { attachTrackToProduction, loadProductionLink, saveProductionLink, type ProductionLink } from '../lib/productionWorkflowBridge';
+import { createProductionLink, loadProductionLink, saveProductionLink, type ProductionLink } from '../lib/productionWorkflowBridge';
 import { listMusicProjects, listMusicTracks, updateMusicTrack, type MusicProject, type MusicTrack } from '../lib/musicLibrary';
 
 const stages = ['concept','composition','arrangement','sound_design','mix','master','ready'];
@@ -16,6 +16,7 @@ export function ProductionWorkspace() {
   const [evidence,setEvidence] = useState<Record<string,ProducerGateEvidence[]>>({});
   const [notice,setNotice] = useState('Loading local production library…');
   const [busy,setBusy] = useState(false);
+  const [audioUrls,setAudioUrls] = useState<Record<string,string>>({});
 
   const refresh = useCallback(async () => {
     const [nextProjects,nextTracks] = await Promise.all([listMusicProjects(),listMusicTracks()]);
@@ -27,7 +28,7 @@ export function ProductionWorkspace() {
 
   useEffect(() => {
     if (!selectedId) { setLink(null); return; }
-    try { setLink(loadProductionLink(selectedId)); setEvidence({}); }
+    try { const loaded = loadProductionLink(selectedId); setLink(loaded); setEvidence(loaded?.evidence ?? {}); }
     catch (error) { setLink(null); setNotice(error instanceof Error ? error.message : 'Production data unavailable.'); }
   }, [selectedId]);
 
@@ -37,17 +38,14 @@ export function ProductionWorkspace() {
   const startWorkflow = () => {
     if (!project) return;
     try {
-      const next = loadProductionLink(project.id) ?? {
-        projectId: project.id,
-        producer: {
-          id: project.id,
-          brief: { title: project.title, genre: project.genre || 'Electronic', mood: 'To be reviewed', vocalMode: 'undecided' as const, creativeDirection: project.description || 'Production direction to be defined.' },
-          stage: 'concept' as const, status: 'active' as const, revision: 0, decisions: [],
-          createdAt: Date.now(), updatedAt: Date.now(),
-        },
-        trackIds: projectTracks.map((track) => track.id),
-        updatedAt: Date.now(),
-      };
+      const next = loadProductionLink(project.id) ?? createProductionLink(project.id, {
+        title: project.title,
+        genre: project.genre || 'Electronic',
+        mood: 'To be reviewed',
+        vocalMode: 'undecided',
+        creativeDirection: project.description || 'Production direction to be defined.',
+      });
+      next.trackIds = [...new Set([...next.trackIds, ...projectTracks.map((track) => track.id)])];
       saveProductionLink(next); setLink(next); setNotice('Producer workflow linked to this Music Library project.');
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not start production workflow.'); }
   };
@@ -68,9 +66,15 @@ export function ProductionWorkspace() {
 
   const toggleEvidence = (gateId: string, evidenceId: string, checked: boolean) => {
     setEvidence((previous) => {
-      const next = (previous[gateId] ?? []).filter((item) => item.id !== evidenceId);
-      if (checked) next.push({ id: evidenceId, note: 'Reviewed by user in the production workspace.', verifiedByUser: true });
-      return { ...previous, [gateId]: next };
+      const nextItems = (previous[gateId] ?? []).filter((item) => item.id !== evidenceId);
+      if (checked) nextItems.push({ id: evidenceId, note: 'Reviewed and verified by user in the production workspace.', verifiedByUser: true });
+      const updated = { ...previous, [gateId]: nextItems };
+      if (link) {
+        const updatedLink = { ...link, evidence: updated };
+        try { saveProductionLink(updatedLink); setLink(updatedLink); }
+        catch (error) { setNotice(error instanceof Error ? error.message : 'Could not save evidence.'); }
+      }
+      return updated;
     });
   };
 
@@ -80,6 +84,13 @@ export function ProductionWorkspace() {
     catch (error) { setNotice(error instanceof Error ? error.message : 'Track update failed.'); }
     finally { setBusy(false); }
   };
+
+  useEffect(() => {
+    const next: Record<string,string> = {};
+    for (const track of projectTracks) next[track.id] = URL.createObjectURL(track.audioBlob);
+    setAudioUrls(next);
+    return () => Object.values(next).forEach((url) => URL.revokeObjectURL(url));
+  }, [projectTracks]);
 
   const gate = link && link.producer.stage !== 'concept' && link.producer.stage !== 'ready'
     ? PRODUCER_QUALITY_GATES.find((item) => item.id === link.producer.stage)
@@ -119,7 +130,7 @@ export function ProductionWorkspace() {
       {projectTracks.length===0 ? <p className="mt-2 text-sm text-[#8995A3]">No saved audio assets are attached to this project yet. Generate a track in AI Creator and use “Start production + save master”.</p> :
       <div className="mt-3 space-y-3">{projectTracks.map((track)=><div key={track.id} className="rounded-lg border border-white/10 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2"><div><strong className="text-sm text-white">{track.title}</strong><p className="text-xs text-[#9AA4B2]">v{track.version} · {track.provider} / {track.providerModel} · {track.mimeType} · {Math.ceil(track.audioBytes/1024)} KiB</p></div><span className="text-xs text-amber-200">{track.status}</span></div>
-        <audio controls preload="metadata" className="mt-3 w-full" src={URL.createObjectURL(track.audioBlob)} />
+        <audio controls preload="metadata" className="mt-3 w-full" src={audioUrls[track.id]} />
         <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={button} disabled={busy||track.status==='review'} onClick={()=>void markTrack(track.id,'review')}>Send to review</button><button type="button" className={button} disabled={busy||track.status==='approved'} onClick={()=>void markTrack(track.id,'approved')}>Approve master</button></div>
       </div>)}</div>}
     </section>
