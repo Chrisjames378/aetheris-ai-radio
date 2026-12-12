@@ -205,6 +205,13 @@ export class FileBroadcastStationQueue implements BroadcastStationQueue {
     assertInside(this.root, file); return file;
   }
   async enqueue(stationId: string, asset: BroadcastMasterAsset, idempotencyKey: string): Promise<void> {
+    assertSafeId(stationId, 'station ID');
+    assertSafeId(asset.assetId, 'asset ID');
+    assertSafeId(asset.ownerId, 'owner ID');
+    if (asset.stationId !== stationId) throw new Error('Broadcast asset station does not match the target queue.');
+    if (typeof idempotencyKey !== 'string' || idempotencyKey.trim().length < 2 || idempotencyKey.length > 256) {
+      throw new Error('Broadcast idempotency key must contain 2 to 256 characters.');
+    }
     const file = this.queuePath(stationId);
     const lock = `${file}.lock`;
     await withFileLock(lock, async () => {
