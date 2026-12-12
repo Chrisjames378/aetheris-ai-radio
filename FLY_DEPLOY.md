@@ -13,7 +13,7 @@ fly launch --no-deploy --copy-config
 
 The committed `fly.toml` names the app `aetheris-ai-radio-stream` in the Sydney region. If that app name is unavailable, choose a globally unique Fly app name and update `fly.toml` before launch.
 
-Set the server-side Gemini key and allowlist the Vercel frontend origin. The screenshot shows the production frontend origin as `https://aetheris-ai-radio.vercel.app`; add any additional Vercel preview origins as comma-separated values:
+Set the server-side Gemini key and allowlist the Vercel frontend origin. The two-model critic council is disabled by default to avoid doubling evaluation requests; enable it only when you want the additional model usage. The screenshot shows the production frontend origin as `https://aetheris-ai-radio.vercel.app`; add any additional Vercel preview origins as comma-separated values:
 
 ```sh
 fly secrets set GEMINI_API_KEY="YOUR_GEMINI_API_KEY"
