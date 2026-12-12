@@ -5,6 +5,7 @@ import {
   createBroadcastReliabilityState,
   evaluateBroadcastReadiness,
   isBroadcastHeartbeatStale,
+  isCurrentEncoderProcess,
   reduceBroadcastReliability,
   recordStationRenderOutcome,
 } from './broadcastReliability.ts';
@@ -114,4 +115,14 @@ test('station render health rejects invalid timestamps and log intervals', () =>
   assert.throws(() => recordStationRenderOutcome(null, {
     type: 'failure', at: 1, reason: 'bad interval',
   }, -1));
+});
+
+
+test('encoder output is accepted only from the active, open process', () => {
+  const active = {};
+  const replaced = {};
+  assert.equal(isCurrentEncoderProcess(active, active), true);
+  assert.equal(isCurrentEncoderProcess(replaced, active), false);
+  assert.equal(isCurrentEncoderProcess(active, active, true), false);
+  assert.equal(isCurrentEncoderProcess(null, active), false);
 });
