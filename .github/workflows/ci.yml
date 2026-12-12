@@ -37,6 +37,9 @@ jobs:
       - name: TypeScript check
         run: bun run lint
 
+      - name: Validate Termux verification script
+        run: bash -n scripts/verify-radio.sh
+
       - name: AI model router tests
         run: bun run testAI
 
