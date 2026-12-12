@@ -1184,7 +1184,7 @@ class StationStreamChannel {
 
       const client: HttpWavClient = { res, closed: false };
       this.wavClients.add(client);
-      req.on('close', () => {
+      res.on('close', () => {
         client.closed = true;
         this.wavClients.delete(client);
       });
@@ -1255,7 +1255,7 @@ class StationStreamChannel {
     }
 
     this.mp3Clients.add(client);
-    req.on('close', () => {
+    res.on('close', () => {
       client.closed = true;
       this.mp3Clients.delete(client);
       this.scheduleMp3IdleCheck();
