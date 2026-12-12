@@ -147,3 +147,30 @@ export function createAdditionalStationBootstrap(seedPatch: SynthPatch, now = Da
 
   return { stations, memories, reactions, health };
 }
+
+export interface AdditionalStationScheduleTemplate {
+  title: string;
+  directive: string;
+  type: SegmentType;
+}
+
+export function createAdditionalStationScheduleTemplates(): Record<AdditionalStationId, AdditionalStationScheduleTemplate[]> {
+  return {
+    drum_and_bass: [
+      { title: 'Liquid Breakbeat Architecture', directive: 'Develop rolling 2-step breakbeats, ghost snares and a deep controlled sub line; preserve fast D&B momentum and crisp transient separation.', type: 'evolution_cycle' },
+      { title: 'Neuro Bass Texture Lab', directive: 'Explore evolving reese movement and syncopated bass call-and-response while keeping kick and snare readable in a dense mix.', type: 'harmonic_shift' },
+    ],
+    dubstep: [
+      { title: 'Half-Time Pressure Session', directive: 'Shape a spacious half-time groove with weighty but clean sub-bass, syncopated mid-bass phrases and deliberate drop dynamics.', type: 'evolution_cycle' },
+      { title: 'Bass Modulation Showcase', directive: 'Introduce controlled wavetable and filter movement, leaving clear low-frequency headroom and strong contrast between sparse and dense sections.', type: 'harmonic_shift' },
+    ],
+    chillstep: [
+      { title: 'Melodic Horizon Session', directive: 'Build a gentle half-time rhythm around emotive lead phrases, warm pads and rounded bass; develop the harmony gradually without abrupt drops.', type: 'evolution_cycle' },
+      { title: 'Atmospheric Vocal Space', directive: 'Create spacious melodic textures and restrained percussion with long transitions, soft transients and room for expressive vocal phrases.', type: 'harmonic_shift' },
+    ],
+    chill: [
+      { title: 'Quiet Focus Soundscape', directive: 'Compose a low-intensity lo-fi or ambient passage with soft transients, sparse percussion, warm texture and stable, unobtrusive dynamics.', type: 'evolution_cycle' },
+      { title: 'Slow Drift Interlude', directive: 'Evolve gentle harmonic colour and subtle stereo ambience slowly; avoid sharp peaks, sudden drops and distracting rhythmic density.', type: 'harmonic_shift' },
+    ],
+  };
+}
