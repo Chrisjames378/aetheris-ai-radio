@@ -1,6 +1,6 @@
 # Server broadcast reliability foundation
 
-This module is a provider- and transport-independent reliability policy. It is deliberately not wired to the live server loop yet; that integration must bind real encoder, scheduler, source and writable-output signals rather than simulated health.
+This document covers both a provider- and transport-independent lifecycle policy and the reliability mechanisms currently connected to the live stream pipeline. The lifecycle reducer/readiness contract is not yet wired as a single end-to-end broadcast controller; live encoder recovery, scheduler fault isolation and read-only telemetry are integrated separately.
 
 ## Lifecycle
 - `idle → starting`: operator or service requests a broadcast.
@@ -16,6 +16,7 @@ This module is a provider- and transport-independent reliability policy. It is d
 - The live shared MP3 encoder now has station-local crash recovery: while listeners remain connected it retries up to five times with 1, 2, 4, 8 and 16 second delays. It does not restart when the station has no MP3 listeners, and an explicit fresh listener session can reset an exhausted retry budget.
 - Each OGG/Opus listener encoder now has its own bounded recovery (up to five retries at 1, 2, 4, 8 and 16 seconds). The HTTP listener is retained during restart; exhaustion closes only that listener's response. Intentional disconnect/server stop cancels pending retries.
 - MP3 and OGG process exits/failures and restart counts are exposed in station delivery health. Recovery does not restart the station synthesizer or other listeners.
+- WAV, MP3 and OGG listener cleanup is tied to the HTTP response `close` event, so the listener remains registered for the lifetime of the streaming response rather than being removed when the incoming request completes.
 - Events require monotonic timestamps; error text is capped at 240 characters.
 - A heartbeat is stale only when age is strictly greater than the timeout.
 - A lifecycle state is not proof that listeners received audible audio. Production monitoring must separately observe encoder output, stream writes, client delivery and audio continuity.
@@ -23,10 +24,10 @@ This module is a provider- and transport-independent reliability policy. It is d
 - Do not automatically restart paid AI generation or invoke paid model providers during recovery.
 
 ## Integration sequence
-1. Wire encoder start/exit/error events and output-write progress.
-2. Wire scheduler and audio-source availability.
-3. Publish a truthful read-only status endpoint with readiness blockers and heartbeat age.
-4. Add fault-injection tests for encoder crash, empty audio, stalled output, and restart exhaustion.
+1. Add deterministic process-level fault-injection tests for MP3 and OGG spawn errors, process exits, duplicate error/exit events, retry exhaustion, disconnect and server-stop cancellation.
+2. Connect the lifecycle reducer to real scheduler, audio-source, encoder and writable-output readiness signals.
+3. Extend read-only status with actionable readiness blockers and heartbeat age once those signals are authoritative.
+4. Test empty audio, stalled output, backpressure and recovery under multiple concurrent listeners.
 5. Run soak tests and OPPO A6x browser playback tests before release.
 
 This commit provides the tested state machine and readiness contract only. It does not claim continuous broadcasting is complete.
