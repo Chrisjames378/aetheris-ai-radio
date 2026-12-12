@@ -1,7 +1,12 @@
 import type { ProducerProject } from './producerWorkflow';
 import type { ProducerGateEvidence, ProducerGateId } from './producerQualityGates';
 
+export interface ProducerWorkspaceBriefDraft {
+  title: string; genre: string; mood: string; bpm: string; key: string; duration: string;
+  vocalMode: 'instrumental' | 'vocal' | 'undecided'; creativeDirection: string;
+}
 export interface ProducerWorkspaceDraft {
+  brief: ProducerWorkspaceBriefDraft;
   project: ProducerProject | null;
   evidence: Partial<Record<ProducerGateId, ProducerGateEvidence[]>>;
 }
@@ -44,7 +49,9 @@ function isEvidence(value: unknown): value is ProducerGateEvidence[] {
 }
 
 function isDraft(value: unknown): value is ProducerWorkspaceDraft {
-  if (!isRecord(value) || !(value.project === null || isProject(value.project)) || !isRecord(value.evidence)) return false;
+  if (!isRecord(value) || !isRecord(value.brief) || !(value.project === null || isProject(value.project)) || !isRecord(value.evidence)) return false;
+  const brief = value.brief;
+  if (!['title', 'genre', 'mood', 'bpm', 'key', 'duration', 'creativeDirection'].every((key) => typeof brief[key] === 'string') || !['instrumental', 'vocal', 'undecided'].includes(String(brief.vocalMode))) return false;
   return Object.entries(value.evidence).every(([key, evidence]) => gates.has(key as ProducerGateId) && isEvidence(evidence));
 }
 
