@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -53,4 +53,58 @@ test('station queue atomically deduplicates retries and enforces active capacity
 test('durable adapters refuse unsafe or non-absolute storage roots', () => {
   assert.throws(() => new FileBroadcastAssetStore('/'));
   assert.throws(() => new FileBroadcastStationQueue('relative/path'));
+});
+
+
+test('queue claims are exclusive, leased and complete exactly once', async () => {
+  const root = await fixture();
+  try {
+    const queue = new FileBroadcastStationQueue(root);
+    await queue.initialize();
+    const item = asset(new Uint8Array([9, 8, 7]));
+    await queue.enqueue(item.stationId, item, item.idempotencyKey);
+    const claims = await Promise.all(Array.from({ length: 8 }, () => queue.claimNext(item.stationId)));
+    const claimed = claims.filter(Boolean);
+    assert.equal(claimed.length, 1);
+    assert.equal(claimed[0]?.status, 'playing');
+    assert.equal(claimed[0]?.attempts, 1);
+    await queue.complete(item.stationId, claimed[0]!.queueId);
+    assert.equal((await queue.list(item.stationId))[0].status, 'completed');
+    await assert.rejects(() => queue.complete(item.stationId, claimed[0]!.queueId));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('failed playback is retried with bounded attempts then dead-lettered', async () => {
+  const root = await fixture();
+  try {
+    const queue = new FileBroadcastStationQueue(root);
+    await queue.initialize();
+    const item = asset(new Uint8Array([6, 5, 4]));
+    await queue.enqueue(item.stationId, item, item.idempotencyKey);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const claimed = await queue.claimNext(item.stationId);
+      assert.equal(claimed?.attempts, attempt);
+      await queue.fail(item.stationId, claimed!.queueId, 3);
+    }
+    assert.equal((await queue.list(item.stationId))[0].status, 'failed');
+    assert.equal(await queue.claimNext(item.stationId), null);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('expired playback leases are recovered after a worker crash', async () => {
+  const root = await fixture();
+  try {
+    const queue = new FileBroadcastStationQueue(root);
+    await queue.initialize();
+    const item = asset(new Uint8Array([3, 2, 1]));
+    await queue.enqueue(item.stationId, item, item.idempotencyKey);
+    const first = await queue.claimNext(item.stationId);
+    const file = path.join(root, 'queues', `${item.stationId}.json`);
+    const records = JSON.parse(await readFile(file, 'utf8')) as Array<{ leaseExpiresAt: string }>;
+    records[0].leaseExpiresAt = new Date(0).toISOString();
+    await writeFile(file, JSON.stringify(records));
+    const recovered = await queue.claimNext(item.stationId);
+    assert.equal(recovered?.queueId, first?.queueId);
+    assert.equal(recovered?.attempts, 2);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
