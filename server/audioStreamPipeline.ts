@@ -968,8 +968,6 @@ class StationStreamChannel {
       { stdio: ['pipe', 'pipe', 'pipe'] }
     );
     client.proc = proc;
-    const preRoll = this.getPreRollPcm(STREAM_SAMPLE_RATE * 4 * 1.2);
-    if (preRoll.length > 0 && proc.stdin.writable) proc.stdin.write(preRoll);
 
     proc.stdout.on('data', (chunk: Buffer) => {
       if (client.closed || client.res.destroyed || client.res.writableEnded) return;
@@ -1021,6 +1019,14 @@ class StationStreamChannel {
     proc.on('exit', (code, signal) => {
       handleFailure(`exit code=${code}, signal=${signal ?? 'none'}`);
     });
+    const preRoll = this.getPreRollPcm(STREAM_SAMPLE_RATE * 4 * 1.2);
+    if (preRoll.length > 0 && proc.stdin.writable) {
+      try {
+        proc.stdin.write(preRoll);
+      } catch (error) {
+        handleFailure(error instanceof Error ? error.message : 'pre-roll input failed');
+      }
+    }
   }
 
   private ensureMp3Encoder() {
