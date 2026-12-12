@@ -75,7 +75,7 @@ test('rejects unsupported algorithms and unknown key IDs', async () => {
 });
 
 test('rejects malformed and oversized tokens', async () => {
-  await assert.rejects(() => verifier()('not.a.valid.token'), /malformed/);
+  await assert.rejects(() => verifier()('not.a.valid.token.extra-padding'), /malformed/);
   await assert.rejects(() => verifier()('x'.repeat(12_001)), /allowed size/);
 });
 
