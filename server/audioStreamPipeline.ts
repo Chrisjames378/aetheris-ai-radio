@@ -1421,6 +1421,9 @@ class StationStreamChannel {
       oggEncoderRestartCount: this.oggEncoderRestartCount,
       oggEncoderFailureCount: this.oggEncoderFailureCount,
       oggEncoderRecoveryExhaustedCount: this.oggEncoderRecoveryExhaustedCount,
+      sustainedAudioSilence: this.silenceMonitor.sustainedSilence,
+      consecutiveSilentBlocks: this.silenceMonitor.silentBlocks,
+      consecutiveAudibleBlocks: this.silenceMonitor.audibleBlocks,
       oggEncoderRestartingListeners: [...this.oggClients].filter((client) => !client.closed && client.proc === null && client.restartTimer !== null).length,
     };
   }
