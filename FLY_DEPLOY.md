@@ -45,6 +45,12 @@ curl -I https://aetheris-ai-radio-stream.fly.dev/api/stream/witchhouse.ogg
 curl -I https://aetheris-ai-radio-stream.fly.dev/api/stream/witchhouse.wav
 ```
 
+From Termux, WSL, macOS or Linux you can run the same checks with the included script:
+
+```sh
+bash scripts/verify-radio.sh https://aetheris-ai-radio-stream.fly.dev
+```
+
 Expected audio content types are `audio/mpeg`, `audio/ogg`, and `audio/wav`. The stream endpoints are long-lived responses; an HTTP 200 header check confirms routing, not audible playback. Test each stream in a browser or media player and inspect Fly logs for FFmpeg errors.
 
 ## 3. Connect the complete Vercel frontend
