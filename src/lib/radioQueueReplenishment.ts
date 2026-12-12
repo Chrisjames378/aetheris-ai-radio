@@ -83,8 +83,12 @@ export class BroadcastQueueReplenisher {
 
   recordPlayed(trackId: string): void {
     if (!trackId.trim()) return;
+    if (this.historyLimit === 0) {
+      this.recentTrackIds = [];
+      return;
+    }
     this.recentTrackIds = [...this.recentTrackIds.filter((id) => id !== trackId), trackId]
-      .slice(this.historyLimit === 0 ? this.recentTrackIds.length : -this.historyLimit);
+      .slice(-this.historyLimit);
   }
 
   getRecentTrackIds(): string[] {
