@@ -32,6 +32,8 @@ export interface BroadcastMasterAsset {
   byteLength: number;
   durationSeconds: number;
   sha256: string;
+  /** Stable per owner/station/track/content so durable queues can deduplicate retries. */
+  idempotencyKey: string;
   rights: {
     status: 'approved' | 'on_air';
     usagePermission: 'broadcast' | 'commercial';
@@ -47,7 +49,8 @@ export interface BroadcastAssetStore {
 }
 
 export interface BroadcastStationQueue {
-  enqueue(stationId: string, asset: BroadcastMasterAsset): Promise<void>;
+  /** Must atomically deduplicate by idempotencyKey in the durable queue. */
+  enqueue(stationId: string, asset: BroadcastMasterAsset, idempotencyKey: string): Promise<void>;
 }
 
 export interface BroadcastIngestDependencies {
@@ -132,6 +135,10 @@ export async function ingestBroadcastMaster(
 
   const now = dependencies.now?.() ?? new Date();
   const assetId = dependencies.createId?.() ?? `broadcast_${createHash('sha256').update(`${actorId}:${stationId}:${trackId}:${now.toISOString()}`).digest('hex').slice(0, 24)}`;
+  const sha256 = createHash('sha256').update(input.bytes).digest('hex');
+  const idempotencyKey = createHash('sha256')
+    .update(`${actorId}\0${stationId}\0${trackId}\0${sha256}`)
+    .digest('hex');
   const asset: BroadcastMasterAsset = {
     assetId,
     ownerId: actorId,
@@ -143,7 +150,8 @@ export async function ingestBroadcastMaster(
     mimeType: input.mimeType.toLowerCase().split(';')[0].trim(),
     byteLength: input.bytes.byteLength,
     durationSeconds: input.durationSeconds,
-    sha256: createHash('sha256').update(input.bytes).digest('hex'),
+    sha256,
+    idempotencyKey,
     rights: {
       status: input.status,
       usagePermission: input.usagePermission,
@@ -160,7 +168,7 @@ export async function ingestBroadcastMaster(
   }
 
   try {
-    await dependencies.stationQueue.enqueue(stationId, asset);
+    await dependencies.stationQueue.enqueue(stationId, asset, idempotencyKey);
   } catch {
     try {
       await dependencies.store.delete(assetId);
