@@ -104,6 +104,34 @@ export interface ParsedGeminiError {
   retryAfterMs?: number;
 }
 
+function getErrorRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+}
+
+function getErrorText(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'string') return err;
+  try {
+    return JSON.stringify(err) || 'Unknown Gemini API error';
+  } catch {
+    return String(err ?? 'Unknown Gemini API error');
+  }
+}
+
+function getProviderStatus(err: unknown, raw: string): number | undefined {
+  const record = getErrorRecord(err);
+  const response = getErrorRecord(record?.response);
+  const cause = getErrorRecord(record?.cause);
+  const status = Number(
+    record?.statusCode ?? record?.status ?? response?.statusCode ?? response?.status ?? cause?.statusCode
+  );
+  if (Number.isInteger(status) && status >= 100 && status <= 599) return status;
+  const statusField = raw.match(/(?:"|\b)(?:code|statusCode|status)(?:"|\b)\s*[:=]\s*["']?(\d{3})/i);
+  if (statusField) return Number(statusField[1]);
+  const statusToken = raw.match(/\b(408|429|500|501|502|503|504|505|507|508|510|511)\b/);
+  return statusToken ? Number(statusToken[1]) : undefined;
+}
+
 function extractEmbeddedApiMessage(raw: string): string | null {
   const jsonStart = raw.indexOf('{');
   if (jsonStart === -1) return null;
@@ -119,11 +147,17 @@ function extractEmbeddedApiMessage(raw: string): string | null {
 }
 
 export function parseGeminiError(err: unknown): ParsedGeminiError {
-  const raw = err instanceof Error ? err.message : String(err || 'Unknown Gemini API error');
+  const raw = getErrorText(err);
   const lower = raw.toLowerCase();
+  const record = getErrorRecord(err);
+  const cause = getErrorRecord(record?.cause);
+  const providerStatus = getProviderStatus(err, raw);
+  const providerCode = String(record?.code ?? cause?.code ?? '').toUpperCase();
   const isQuota =
+    providerStatus === 429 ||
     raw.includes('429') ||
     raw.includes('RESOURCE_EXHAUSTED') ||
+    providerCode === 'RESOURCE_EXHAUSTED' ||
     lower.includes('quota');
 
   if (isQuota) {
@@ -143,18 +177,20 @@ export function parseGeminiError(err: unknown): ParsedGeminiError {
   }
 
   const isTransient =
-    raw.includes('503') ||
-    raw.includes('502') ||
-    raw.includes('504') ||
+    (providerStatus !== undefined && (providerStatus === 408 || providerStatus >= 500)) ||
+    [408, 500, 502, 503, 504].some((status) => raw.includes(String(status))) ||
     raw.includes('UNAVAILABLE') ||
     raw.includes('DEADLINE_EXCEEDED') ||
+    ['ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'ECONNABORTED'].includes(providerCode) ||
     lower.includes('high demand') ||
     lower.includes('temporarily unavailable') ||
-    lower.includes('overloaded');
+    lower.includes('overloaded') ||
+    lower.includes('socket hang up') ||
+    lower.includes('network error');
 
   if (isTransient) {
     return {
-      statusCode: 503,
+      statusCode: providerStatus ?? 503,
       isQuotaExhausted: false,
       isTransientUnavailable: true,
       message:
@@ -162,9 +198,9 @@ export function parseGeminiError(err: unknown): ParsedGeminiError {
     };
   }
 
-  if (raw.includes('403') || raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID')) {
+  if (providerStatus === 401 || providerStatus === 403 || raw.includes('403') || raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID')) {
     return {
-      statusCode: 403,
+      statusCode: providerStatus === 401 ? 401 : 403,
       isQuotaExhausted: false,
       isTransientUnavailable: false,
       message: 'Gemini API key is missing or invalid. Please check Settings > Secrets.',
@@ -234,7 +270,7 @@ function extractInteractionOutput(interaction: {
   return { rawText, thoughtTrace, thoughtsTokenCount };
 }
 
-async function createInteractionJsonWithFallback(
+export async function createInteractionJsonWithFallback(
   ai: GoogleGenAI,
   input: string,
   config: {
