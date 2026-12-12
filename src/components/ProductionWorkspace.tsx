@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { advanceProducerStage, completeProducerProject, recordProducerDecision } from '../lib/producerWorkflow';
 import { analyzeAudioBlob, type AudioAnalysis } from '../lib/audioAnalysis';
-import { processAudioBlob } from '../lib/audioProcessing';
+import { EQUALIZER_BANDS, EQUALIZER_PRESETS, processAudioBlob } from '../lib/audioProcessing';
 import { PRODUCER_QUALITY_GATES, evaluateProducerGate, type ProducerGateEvidence } from '../lib/producerQualityGates';
 import { createProductionLink, loadProductionLink, saveProductionLink, type ProductionLink } from '../lib/productionWorkflowBridge';
 import { listMusicProjects, listMusicTracks, updateMusicTrack, type MusicProject, type MusicTrack } from '../lib/musicLibrary';
@@ -26,6 +26,8 @@ export function ProductionWorkspace() {
   const [fadeInSeconds,setFadeInSeconds] = useState(0);
   const [fadeOutSeconds,setFadeOutSeconds] = useState(0);
   const [processingId,setProcessingId] = useState('');
+  const [eqGains,setEqGains] = useState<number[]>([...EQUALIZER_PRESETS.Flat]);
+  const [eqPreset,setEqPreset] = useState('Flat');
 
   const refresh = useCallback(async () => {
     const [nextProjects,nextTracks] = await Promise.all([listMusicProjects(),listMusicTracks()]);
@@ -90,7 +92,7 @@ export function ProductionWorkspace() {
     setProcessingId(track.id);
     setNotice('Processing a new audio revision locally. The original will remain unchanged…');
     try {
-      const audioBlob = await processAudioBlob(track.audioBlob, { gainDb, fadeInSeconds, fadeOutSeconds });
+      const audioBlob = await processAudioBlob(track.audioBlob, { gainDb, fadeInSeconds, fadeOutSeconds, equalizerDb: eqGains });
       const saved = await import('../lib/musicLibrary').then(({ saveMusicTrack }) => saveMusicTrack({
         projectId: track.projectId,
         versionOfTrackId: track.id,
@@ -104,7 +106,7 @@ export function ProductionWorkspace() {
         mood: track.mood,
         provider: 'Aetheris local audio processor',
         providerModel: 'PCM16 WAV processor',
-        providerPrompt: `Gain ${gainDb} dB; fade-in ${fadeInSeconds}s; fade-out ${fadeOutSeconds}s; source ${track.id} v${track.version}`,
+        providerPrompt: `10-band EQ ${eqGains.join(',')} dB; gain ${gainDb} dB; fade-in ${fadeInSeconds}s; fade-out ${fadeOutSeconds}s; source ${track.id} v${track.version}`,
         licenseName: track.licenseName,
         rightsHolder: track.rightsHolder,
         usagePermission: track.usagePermission,
@@ -225,6 +227,22 @@ export function ProductionWorkspace() {
     </section>}
     <section className={panel}>
       <h2 className="text-lg font-semibold text-white">Linked Music Library assets</h2>
+      <div className="mt-3 rounded-lg border border-white/10 bg-black/20 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div><h3 className="text-sm font-semibold text-white">10-band graphic equalizer</h3><p className="text-[11px] text-[#84909E]">Ten peaking-filter bands · ±12 dB · processed into a new WAV revision</p></div>
+          <select aria-label="Equalizer preset" value={eqPreset} onChange={(event)=>{setEqPreset(event.target.value);setEqGains([...(EQUALIZER_PRESETS[event.target.value]??EQUALIZER_PRESETS.Flat)]);}} className="rounded-md border border-white/10 bg-[#0B0D11] px-3 py-2 text-xs text-white">
+            {Object.keys(EQUALIZER_PRESETS).map((name)=><option key={name} value={name}>{name}</option>)}
+          </select>
+        </div>
+        <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-5">
+          {EQUALIZER_BANDS.map((band,index)=><label key={band.frequency} className="text-center text-[11px] text-[#B7C1CC]">
+            <span className="block font-semibold">{band.label}</span>
+            <input aria-label={`EQ ${band.label}`} type="range" min="-12" max="12" step="0.5" value={eqGains[index]} onChange={(event)=>{const next=[...eqGains];next[index]=Number(event.target.value);setEqGains(next);setEqPreset('Custom');}} className="mt-2 w-full accent-amber-400"/>
+            <span className="block tabular-nums">{eqGains[index]>0?'+':''}{eqGains[index].toFixed(1)} dB</span>
+          </label>)}
+        </div>
+        <button type="button" className={button+' mt-3'} onClick={()=>{setEqGains([...EQUALIZER_PRESETS.Flat]);setEqPreset('Flat');}}>Reset EQ</button>
+      </div>
       <div className="mt-3 grid grid-cols-1 gap-3 rounded-lg border border-white/10 bg-black/20 p-3 sm:grid-cols-3">
         <label className="text-xs text-[#B7C1CC]">Gain (dB)
           <input type="number" min="-24" max="12" step="0.5" value={gainDb} onChange={(event)=>setGainDb(Number(event.target.value))} className="mt-1 w-full rounded-md border border-white/10 bg-[#0B0D11] px-2 py-2 text-sm text-white"/>
