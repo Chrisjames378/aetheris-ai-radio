@@ -43,6 +43,9 @@ jobs:
       - name: AI model router tests
         run: bun run testAI
 
+      - name: Server broadcast reliability tests
+        run: bun run testBroadcastReliability
+
       - name: Producer workflow tests
         run: bun run testProducerWorkflow
 
