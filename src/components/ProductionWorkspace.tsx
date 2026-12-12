@@ -3,6 +3,7 @@ import { advanceProducerStage, completeProducerProject, recordProducerDecision }
 import { analyzeAudioBlob, type AudioAnalysis } from '../lib/audioAnalysis';
 import { EQUALIZER_BANDS, EQUALIZER_PRESETS, processAudioBlob } from '../lib/audioProcessing';
 import { renderCrossfadeBlob } from '../lib/audioCrossfade';
+import { masterAudioBlobToRmsTarget } from '../lib/audioMastering';
 import { planAutomaticDjQueue } from '../lib/automaticDjQueue';
 import { LocalDjPlaybackEngine, type LocalDjPlaybackSnapshot } from '../lib/localDjPlayback';
 import { PRODUCER_QUALITY_GATES, evaluateProducerGate, type ProducerGateEvidence } from '../lib/producerQualityGates';
@@ -29,6 +30,7 @@ export function ProductionWorkspace() {
   const [fadeInSeconds,setFadeInSeconds] = useState(0);
   const [fadeOutSeconds,setFadeOutSeconds] = useState(0);
   const [processingId,setProcessingId] = useState('');
+  const [masteringId,setMasteringId] = useState('');
   const [eqGains,setEqGains] = useState<number[]>([...EQUALIZER_PRESETS.Flat]);
   const [eqPreset,setEqPreset] = useState('Flat');
   const [crossfadeFirstId,setCrossfadeFirstId] = useState('');
@@ -176,6 +178,48 @@ export function ProductionWorkspace() {
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not create processed revision.');
     } finally { setProcessingId(''); }
+  };
+
+  const createRmsMasteredRevision = async (track: MusicTrack) => {
+    if (!track.projectId || track.kind !== 'master') { setNotice('Choose a master asset attached to this production project.'); return; }
+    setMasteringId(track.id);
+    setNotice('Measuring and RMS-normalising a new master revision locally. The original will remain unchanged…');
+    try {
+      const mastered = await masterAudioBlobToRmsTarget(track.audioBlob,{targetRmsDbfs:-18,peakCeilingDbfs:-1,maxGainDb:12});
+      const durationSeconds = mastered.result.analysisAfter.frameCount / mastered.result.analysisAfter.sampleRate;
+      const saved = await import('../lib/musicLibrary').then(({ saveMusicTrack }) => saveMusicTrack({
+        projectId: track.projectId,
+        versionOfTrackId: track.id,
+        parentTrackId: track.parentTrackId,
+        kind: 'master',
+        title: track.title,
+        genre: track.genre,
+        tempoBpm: track.tempoBpm,
+        durationSeconds,
+        key: track.key,
+        mood: track.mood,
+        provider: 'Aetheris local mastering processor',
+        providerModel: 'RMS target normalisation with sample-peak ceiling',
+        providerPrompt: `RMS target -18 dBFS; sample peak ceiling -1 dBFS; applied gain ${mastered.result.appliedGainDb.toFixed(2)} dB; before RMS ${mastered.result.analysisBefore.rmsDbfs.toFixed(2)} dBFS; after RMS ${mastered.result.analysisAfter.rmsDbfs.toFixed(2)} dBFS; after sample peak ${mastered.result.analysisAfter.samplePeakDbfs.toFixed(2)} dBFS; peakLimited ${mastered.result.peakLimited}; source ${track.id} v${track.version}`,
+        licenseName: track.licenseName,
+        rightsHolder: track.rightsHolder,
+        usagePermission: track.usagePermission,
+        status: 'draft',
+        mimeType: 'audio/wav',
+        audioBlob: mastered.blob,
+        artworkBlob: track.artworkBlob,
+        generatedText: track.generatedText,
+      }));
+      if (link) {
+        const next = { ...link, trackIds: [...new Set([...link.trackIds, saved.id])] };
+        saveProductionLink(next);
+        setLink(next);
+      }
+      await refresh();
+      setNotice(`Created RMS-mastered draft v${saved.version}. Applied ${mastered.result.appliedGainDb.toFixed(2)} dB; output peak ${mastered.result.analysisAfter.samplePeakDbfs.toFixed(2)} dBFS${mastered.result.peakLimited?' (peak ceiling limited the target gain)':''}. Original remains unchanged.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not create RMS-mastered revision.');
+    } finally { setMasteringId(''); }
   };
 
   const createDjCrossfade = async () => {
@@ -423,6 +467,8 @@ export function ProductionWorkspace() {
         <audio controls preload="metadata" className="mt-3 w-full" src={audioUrls[track.id]} />
         <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={button} disabled={analyzingId===track.id} onClick={()=>void analyzeTrack(track)}>{analyzingId===track.id?'Analysing…':'Analyse audio'}</button><button type="button" className={button} disabled={busy||track.status==='review'} onClick={()=>void markTrack(track.id,'review')}>Send to review</button><button type="button" className={button} disabled={busy||track.status==='approved'} onClick={()=>void markTrack(track.id,'approved')}>Approve master</button></div>
         <button type="button" className={button+' mt-2'} disabled={processingId===track.id||track.kind!=='master'} onClick={()=>void createProcessedRevision(track)}>{processingId===track.id?'Processing locally…':'Create processed WAV revision'}</button>
+        <button type="button" className={button+' mt-2 ml-2'} disabled={processingId===track.id||masteringId===track.id||track.kind!=='master'} onClick={()=>void createRmsMasteredRevision(track)}>{masteringId===track.id?'Mastering locally…':'Create RMS-mastered revision'}</button>
+        <p className="mt-1 text-[10px] text-[#84909E]">RMS target -18 dBFS with -1 dBFS sample-peak ceiling. This is not LUFS/EBU R128 mastering and does not include compression, true-peak limiting or spectral correction.</p>
         {analysis[track.id] && <div className="mt-3 rounded-md border border-white/10 bg-black/20 p-3"><p className="text-xs font-semibold text-white">Local audio diagnostics</p><div className="mt-2 grid grid-cols-2 gap-2 text-[11px] text-[#B7C1CC] sm:grid-cols-3"><span>Duration: {analysis[track.id].durationSeconds.toFixed(2)}s</span><span>Sample rate: {analysis[track.id].sampleRate} Hz</span><span>Channels: {analysis[track.id].channelCount}</span><span>Sample peak: {analysis[track.id].peakAmplitude.toFixed(4)}</span><span>RMS: {analysis[track.id].rmsAmplitude.toFixed(4)}</span><span>Clipped: {(analysis[track.id].clippedSampleRatio*100).toFixed(3)}%</span></div>{analysis[track.id].warnings.length>0?<ul className="mt-2 list-disc pl-4 text-[11px] text-amber-200">{analysis[track.id].warnings.map((warning)=><li key={warning}>{warning}</li>)}</ul>:<p className="mt-2 text-[11px] text-emerald-300">No basic silence or clipping warning detected. This is not a mastering quality certification.</p>}</div>}
       </div>)}</div>}
     </section>
