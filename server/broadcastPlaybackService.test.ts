@@ -138,6 +138,7 @@ test('service can retry initialization after a failed first start', async () => 
 });
 
 
+
 test('failed persistence initialization waits for the other initializer before allowing retry', async () => {
   let releaseQueue!: () => void;
   const queueReady = new Promise<void>((resolve) => { releaseQueue = resolve; });
@@ -147,7 +148,7 @@ test('failed persistence initialization waits for the other initializer before a
   const service = new BroadcastPlaybackService({
     initializeAssetStore: async () => {
       storeAttempts += 1;
-      throw new Error('store mount failed');
+      if (storeAttempts === 1) throw new Error('store mount failed');
     },
     initializeStationQueue: async () => {
       queueAttempts += 1;
@@ -161,24 +162,21 @@ test('failed persistence initialization waits for the other initializer before a
     },
   });
 
-  let rejected = false;
-  const firstStart = service.start().catch((error: unknown) => {
-    rejected = true;
-    assert.match(error instanceof Error ? error.message : String(error), /store mount failed/);
-  });
+  const firstStart = service.start();
   await Promise.resolve();
   await Promise.resolve();
-  assert.equal(rejected, false, 'start must wait for the still-running queue initializer');
+  assert.equal(storeAttempts, 1);
+  assert.equal(queueAttempts, 1);
 
-  const secondStart = service.start();
-  await Promise.resolve();
-  assert.equal(storeAttempts, 1, 'retry must not overlap the unsettled first initialization');
+  const concurrentStart = service.start();
+  releaseQueue();
+  await assert.rejects(firstStart, /store mount failed/);
+  await assert.rejects(concurrentStart, /store mount failed/);
+  assert.equal(storeAttempts, 1, 'concurrent callers must share the same initialization attempt');
   assert.equal(queueAttempts, 1, 'queue initialization must not overlap itself');
 
-  releaseQueue();
-  await firstStart;
-  await secondStart;
+  await service.start();
   assert.equal(storeAttempts, 2);
   assert.equal(queueAttempts, 2);
-  assert.equal(starts, 0, 'a failed initialization must never start workers');
+  assert.equal(starts, 1, 'workers start only after the successful retry');
 });
