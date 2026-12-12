@@ -136,3 +136,49 @@ test('service can retry initialization after a failed first start', async () => 
   assert.equal(attempts, 2);
   assert.equal(starts, 1);
 });
+
+
+test('failed persistence initialization waits for the other initializer before allowing retry', async () => {
+  let releaseQueue!: () => void;
+  const queueReady = new Promise<void>((resolve) => { releaseQueue = resolve; });
+  let storeAttempts = 0;
+  let queueAttempts = 0;
+  let starts = 0;
+  const service = new BroadcastPlaybackService({
+    initializeAssetStore: async () => {
+      storeAttempts += 1;
+      throw new Error('store mount failed');
+    },
+    initializeStationQueue: async () => {
+      queueAttempts += 1;
+      if (queueAttempts === 1) await queueReady;
+    },
+    supervisor: {
+      start: () => { starts += 1; },
+      stop: () => undefined,
+      stopAndWait: async () => true,
+      isRunning: () => starts > 0,
+    },
+  });
+
+  let rejected = false;
+  const firstStart = service.start().catch((error: unknown) => {
+    rejected = true;
+    assert.match(error instanceof Error ? error.message : String(error), /store mount failed/);
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(rejected, false, 'start must wait for the still-running queue initializer');
+
+  const secondStart = service.start();
+  await Promise.resolve();
+  assert.equal(storeAttempts, 1, 'retry must not overlap the unsettled first initialization');
+  assert.equal(queueAttempts, 1, 'queue initialization must not overlap itself');
+
+  releaseQueue();
+  await firstStart;
+  await secondStart;
+  assert.equal(storeAttempts, 2);
+  assert.equal(queueAttempts, 2);
+  assert.equal(starts, 0, 'a failed initialization must never start workers');
+});
