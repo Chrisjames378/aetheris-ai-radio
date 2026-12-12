@@ -153,11 +153,13 @@ test('decoder terminates FFmpeg when decoded PCM exceeds the hard output budget'
 
 const ffmpegAvailable = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
 
-test('real FFmpeg decodes MP3 and OGG fixtures into bounded stereo PCM', { skip: !ffmpegAvailable, timeout: 15_000 }, async () => {
-  for (const format of ['mp3', 'ogg'] as const) {
+test('real FFmpeg decodes WAV, MP3 and OGG fixtures into bounded, non-silent stereo PCM', { skip: !ffmpegAvailable, timeout: 20_000 }, async () => {
+  for (const format of ['wav', 'mp3', 'ogg'] as const) {
     const codecArgs = format === 'mp3'
       ? ['-c:a', 'libmp3lame', '-b:a', '128k']
-      : ['-c:a', 'libopus', '-b:a', '96k'];
+      : format === 'ogg'
+        ? ['-c:a', 'libopus', '-b:a', '96k']
+        : ['-c:a', 'pcm_s16le'];
     const encoded = spawnSync('ffmpeg', [
       '-hide_banner', '-loglevel', 'error',
       '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100',
@@ -166,10 +168,12 @@ test('real FFmpeg decodes MP3 and OGG fixtures into bounded stereo PCM', { skip:
     ], { encoding: 'buffer', maxBuffer: 2 * 1024 * 1024 });
     assert.equal(encoded.status, 0, format + ' fixture encoding failed: ' + encoded.stderr.toString());
     assert.ok(encoded.stdout.length > 0, format + ' fixture must contain encoded audio');
-
     const decoded = await decodeBroadcastAudio(encoded.stdout, format, { timeoutMs: 10_000 });
     assert.ok(decoded.length > 0, format + ' must decode to PCM');
     assert.equal(decoded.length % 4, 0, format + ' PCM must contain complete stereo s16 frames');
     assert.ok(decoded.length <= MAX_DECODED_PCM_BYTES);
+    let peak = 0;
+    for (let offset = 0; offset < decoded.length; offset += 2) peak = Math.max(peak, Math.abs(decoded.readInt16LE(offset)));
+    assert.ok(peak > 100, format + ' decoded signal should contain audible non-zero samples');
   }
 });
