@@ -135,7 +135,7 @@ class BroadcastEngine {
     autoProduceTracks: true,
     activeDjPersona: 'DJ Vesper',
     activeDjModelId: 'H-001',
-    lastDjAction: 'Operating 4-station live broadcast decks',
+    lastDjAction: 'Operating 8 core radio stations with up to 8 AI-founded stations',
     lastProductionAt: null,
     tracksProducedCount: 0,
   };

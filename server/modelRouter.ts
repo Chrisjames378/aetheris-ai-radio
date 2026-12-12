@@ -15,6 +15,13 @@ export interface ModelRoute {
   rationale: string;
 }
 
+interface TaskModelStats {
+  attempts: number;
+  successes: number;
+  failures: number;
+  totalLatencyMs: number;
+}
+
 interface ModelStats {
   attempts: number;
   successes: number;
@@ -25,6 +32,7 @@ interface ModelStats {
   lastError: string | null;
   cooldownUntil: number;
   tasks: Record<string, number>;
+  taskStats: Partial<Record<AiTask, TaskModelStats>>;
 }
 
 const ROUTES: Record<AiTask, Omit<ModelRoute, 'task'>> = {
@@ -83,6 +91,7 @@ function getStats(modelId: string): ModelStats {
       lastError: null,
       cooldownUntil: 0,
       tasks: {},
+      taskStats: {},
     };
     stats.set(modelId, entry);
   }
@@ -117,15 +126,22 @@ export function getModelCandidates(task: AiTask, preferredModel?: string): strin
     const bCooling = Boolean(bStats && bStats.cooldownUntil > now);
     if (aCooling !== bCooling) return aCooling ? 1 : -1;
 
-    const aHasHistory = Boolean(aStats?.attempts);
-    const bHasHistory = Boolean(bStats?.attempts);
-    if (aHasHistory && bHasHistory) {
-      const aSuccessRate = aStats!.successes / aStats!.attempts;
-      const bSuccessRate = bStats!.successes / bStats!.attempts;
+    // Compare models only on the task being routed. Broadcast history must not
+    // distort composition/evaluation choices, and tiny samples must not reorder routes.
+    const aTask = aStats?.taskStats[task];
+    const bTask = bStats?.taskStats[task];
+    const aHasReliableHistory = (aTask?.attempts ?? 0) >= 3;
+    const bHasReliableHistory = (bTask?.attempts ?? 0) >= 3;
+    if (aHasReliableHistory !== bHasReliableHistory) {
+      return aHasReliableHistory ? -1 : 1;
+    }
+    if (aHasReliableHistory && bHasReliableHistory) {
+      const aSuccessRate = aTask!.successes / aTask!.attempts;
+      const bSuccessRate = bTask!.successes / bTask!.attempts;
       if (aSuccessRate !== bSuccessRate) return bSuccessRate - aSuccessRate;
 
-      const aLatency = aStats!.totalLatencyMs / aStats!.attempts;
-      const bLatency = bStats!.totalLatencyMs / bStats!.attempts;
+      const aLatency = aTask!.totalLatencyMs / aTask!.attempts;
+      const bLatency = bTask!.totalLatencyMs / bTask!.attempts;
       if (aLatency !== bLatency) return aLatency - bLatency;
     }
 
@@ -171,10 +187,17 @@ export function recordModelAttempt(
   errorMessage?: string
 ): void {
   const entry = getStats(modelId);
+  const safeLatencyMs = Number.isFinite(latencyMs) ? Math.max(0, latencyMs) : 0;
   entry.attempts += 1;
-  entry.totalLatencyMs += Math.max(0, latencyMs);
+  entry.totalLatencyMs += safeLatencyMs;
   entry.lastUsedAt = Date.now();
   entry.tasks[task] = (entry.tasks[task] ?? 0) + 1;
+  const taskEntry = entry.taskStats[task] ?? { attempts: 0, successes: 0, failures: 0, totalLatencyMs: 0 };
+  taskEntry.attempts += 1;
+  taskEntry.totalLatencyMs += safeLatencyMs;
+  if (outcome === 'success') taskEntry.successes += 1;
+  else taskEntry.failures += 1;
+  entry.taskStats[task] = taskEntry;
   if (outcome === 'success') {
     entry.successes += 1;
     entry.lastSuccessAt = entry.lastUsedAt;
@@ -216,6 +239,13 @@ export function getAiModelTelemetry() {
     cooldownUntil: value.cooldownUntil > now ? value.cooldownUntil : null,
     lastError: value.lastError,
     tasks: value.tasks,
+    taskPerformance: Object.fromEntries(Object.entries(value.taskStats).map(([task, taskValue]) => [task, {
+      attempts: taskValue!.attempts,
+      successes: taskValue!.successes,
+      failures: taskValue!.failures,
+      successRate: taskValue!.attempts ? Number((taskValue!.successes / taskValue!.attempts).toFixed(3)) : null,
+      averageLatencyMs: taskValue!.attempts ? Math.round(taskValue!.totalLatencyMs / taskValue!.attempts) : null,
+    }])),
   }));
   return {
     provider: 'Google Gemini',

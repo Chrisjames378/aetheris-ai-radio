@@ -7,6 +7,7 @@ import {
   coolDownModel,
   isModelTemporarilyUnavailable,
   resolveThinkingLevel,
+  getAiModelTelemetry,
 } from './modelRouter.ts';
 
 const envKeys = [
@@ -96,5 +97,37 @@ test('moves cooling fallback models behind available models', () => {
 
     const candidates = getModelCandidates('evaluation');
     assert.ok(candidates.indexOf(availableFallback) < candidates.indexOf(coolingFallback));
+  });
+});
+
+test('ranks fallback models using task-specific outcomes, not another task history', () => {
+  withCleanModelOverrides(() => {
+    const route = getModelRoute('composition');
+    const flash = route.fallbacks[3];
+    const lite = route.fallbacks[4];
+    for (let i = 0; i < 3; i++) {
+      recordModelAttempt(flash, 'composition', 'success', 500);
+      recordModelAttempt(lite, 'composition', 'failure', 100);
+      // Fast successes on a different task must not make lite outrank flash
+      // for composition.
+      recordModelAttempt(lite, 'broadcast', 'success', 80);
+    }
+    const candidates = getModelCandidates('composition');
+    assert.equal(candidates[0], route.primary);
+    assert.equal(candidates.indexOf(flash) < candidates.indexOf(lite), true);
+    const telemetry = getAiModelTelemetry();
+    const liteStats = telemetry.models.find((model) => model.modelId === lite);
+    assert.equal(liteStats?.taskPerformance.composition.successRate, 0);
+    assert.equal(liteStats?.taskPerformance.broadcast.successRate, 1);
+  });
+});
+
+test('does not reorder task fallback candidates on tiny task-specific samples', () => {
+  withCleanModelOverrides(() => {
+    const route = getModelRoute('evaluation');
+    const [firstFallback, secondFallback] = route.fallbacks;
+    recordModelAttempt(secondFallback, 'evaluation', 'success', 20);
+    const candidates = getModelCandidates('evaluation');
+    assert.equal(candidates[1], firstFallback);
   });
 });
