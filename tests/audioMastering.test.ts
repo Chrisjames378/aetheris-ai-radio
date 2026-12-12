@@ -52,3 +52,27 @@ test('preserves the source arrays and channel layout', () => {
   assert.equal(result.channels[0].length,100);
   assert.equal(result.channels[1].length,100);
 });
+
+test('soft-knee compressor reduces sustained level with bounded linked stereo gain reduction', () => {
+  const sampleRate = 48000;
+  const left = Float32Array.from({length:sampleRate},(_,i)=>0.8*Math.sin(2*Math.PI*440*i/sampleRate));
+  const right = Float32Array.from({length:sampleRate},(_,i)=>0.4*Math.sin(2*Math.PI*440*i/sampleRate));
+  const result = masterPcmToRmsTarget([left,right],sampleRate,{
+    targetRmsDbfs:-18,
+    compressor:{thresholdDb:-24,ratio:3,attackMs:5,releaseMs:100,kneeDb:6,makeupGainDb:0},
+  });
+  assert.ok(result.compressor);
+  assert.ok(result.compressor.maximumGainReductionDb > 0);
+  assert.ok(result.compressor.averageGainReductionDb > 0);
+  assert.ok(result.analysisAfter.samplePeakDbfs <= -1 + 0.001);
+  assert.equal(result.channels.length,2);
+  assert.equal(result.channels[0].length,left.length);
+});
+
+test('compressor rejects unsafe controls and leaves source PCM unchanged', () => {
+  const source = new Float32Array(4096).fill(0.5);
+  const before = [...source];
+  assert.throws(()=>masterPcmToRmsTarget([source],48000,{compressor:{ratio:20}}));
+  assert.throws(()=>masterPcmToRmsTarget([source],48000,{compressor:{attackMs:0}}));
+  assert.deepEqual([...source],before);
+});
