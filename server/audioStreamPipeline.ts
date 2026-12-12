@@ -1,5 +1,5 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
-import { calculateBroadcastRetryDelay, decideEncoderRecovery, isCurrentEncoderProcess, recordStationRenderOutcome, shouldRecoverStationRender, type StationRenderHealth } from './broadcastReliability.ts';
+import { calculateBroadcastRetryDelay, decideEncoderRecovery, isCurrentEncoderProcess, hasEncoderBeenStable, recordStationRenderOutcome, shouldRecoverStationRender, type StationRenderHealth } from './broadcastReliability.ts';
 import type { Request, Response } from 'express';
 import { normToParamValue } from '../src/audio/automationConfig.ts';
 import {
@@ -761,6 +761,7 @@ interface OggStreamClient {
   restartAttempts: number;
   restartTimer: NodeJS.Timeout | null;
   restartExhausted: boolean;
+  processStartedAt: number;
 }
 
 class StationStreamChannel {
@@ -795,6 +796,7 @@ class StationStreamChannel {
   private mp3EncoderRestartCount = 0;
   private mp3EncoderFailureCount = 0;
   private mp3RestartExhausted = false;
+  private mp3EncoderStartedAt = 0;
 
   private oggClients = new Set<OggStreamClient>();
   private oggEncoderRestartCount = 0;
@@ -982,10 +984,15 @@ class StationStreamChannel {
       { stdio: ['pipe', 'pipe', 'pipe'] }
     );
     client.proc = proc;
+    client.processStartedAt = Date.now();
 
     proc.stdout.on('data', (chunk: Buffer) => {
       // Ignore late output from an encoder that has already failed or been replaced.
       if (!isCurrentEncoderProcess(client.proc, proc, client.closed) || client.res.destroyed || client.res.writableEnded) return;
+      if (hasEncoderBeenStable(client.processStartedAt, Date.now())) {
+        client.restartAttempts = 0;
+        client.restartExhausted = false;
+      }
       if (client.res.writableLength < MAX_CLIENT_QUEUE_BYTES) {
         client.res.write(chunk);
       } else {
@@ -1083,6 +1090,7 @@ class StationStreamChannel {
     );
 
     this.mp3Encoder = proc;
+    this.mp3EncoderStartedAt = Date.now();
     this.mp3FrameRing = [];
     this.mp3FrameRingBytes = 0;
 
@@ -1119,6 +1127,10 @@ class StationStreamChannel {
       // A failed process may still flush buffered stdout after recovery has started.
       // Never mix stale encoder frames into the replacement stream.
       if (!isCurrentEncoderProcess(this.mp3Encoder, proc)) return;
+      if (hasEncoderBeenStable(this.mp3EncoderStartedAt, Date.now())) {
+        this.mp3RestartAttempts = 0;
+        this.mp3RestartExhausted = false;
+      }
       this.mp3FrameRing.push(chunk);
       this.mp3FrameRingBytes += chunk.length;
       while (this.mp3FrameRingBytes > 24576 && this.mp3FrameRing.length > 1) {
@@ -1220,6 +1232,7 @@ class StationStreamChannel {
       const oggClient: OggStreamClient = {
         res, proc: null, closed: false, restartAttempts: 0,
         restartTimer: null, restartExhausted: false,
+      processStartedAt: 0,
       };
       this.oggClients.add(oggClient);
       this.startOggEncoder(oggClient);
