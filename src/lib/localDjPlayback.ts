@@ -132,6 +132,7 @@ export class LocalDjPlaybackEngine {
   private decodedSampleCounts: number[] = [];
   private appendInProgress = false;
   private callback: PlaybackCallback;
+  private listeners = new Set<PlaybackCallback>();
   private snapshot: LocalDjPlaybackSnapshot = {
     status: 'idle', currentTrackId: null, currentTrackTitle: null,
     positionSeconds: 0, durationSeconds: 0, trackIndex: 0, trackCount: 0, message: 'Ready to play local library tracks.',
@@ -144,6 +145,7 @@ export class LocalDjPlaybackEngine {
   private emit(next: Partial<LocalDjPlaybackSnapshot>) {
     this.snapshot = { ...this.snapshot, ...next };
     this.callback(this.snapshot);
+    for (const listener of this.listeners) listener(this.snapshot);
   }
 
   async start(tracks: readonly LocalDjTrack[], overlapSeconds = 5, matchLevels = true): Promise<void> {
@@ -474,4 +476,14 @@ export class LocalDjPlaybackEngine {
   }
 
   getSnapshot(): LocalDjPlaybackSnapshot { return this.snapshot; }
+
+  /** Subscribe to playback snapshots; returns an idempotent unsubscribe function. */
+  subscribe(listener: PlaybackCallback): () => void {
+    this.listeners.add(listener);
+    listener(this.snapshot);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  /** IDs in the currently decoded rolling queue, in playback order. */
+  getQueuedTrackIds(): string[] { return this.tracks.map((track) => track.id); }
 }
