@@ -144,3 +144,25 @@ test('queue rejects cross-station assets and invalid idempotency keys before wri
     assert.deepEqual(await queue.list('station_02'), []);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+
+test('asset store rejects tampered manifest ownership, rights and metadata', async () => {
+  const root = await fixture();
+  try {
+    const bytes = new Uint8Array([5, 4, 3, 2]);
+    const item = asset(bytes);
+    const store = new FileBroadcastAssetStore(root);
+    await store.initialize();
+    await store.put(item, bytes);
+    assert.equal((await store.getAsset(item.ownerId, item.stationId, item.assetId))?.asset.sha256, item.sha256);
+    const manifestPath = path.join(root, 'assets', item.ownerId, item.stationId, `${item.assetId}.json`);
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as BroadcastMasterAsset;
+    manifest.rights.confirmedBy = 'different_owner';
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    await assert.rejects(() => store.getAsset(item.ownerId, item.stationId, item.assetId), /manifest failed validation/);
+    manifest.rights.confirmedBy = item.ownerId;
+    manifest.durationSeconds = 301;
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    await assert.rejects(() => store.getAsset(item.ownerId, item.stationId, item.assetId), /manifest failed validation/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
