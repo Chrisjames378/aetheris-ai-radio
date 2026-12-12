@@ -12,7 +12,8 @@
     "lint": "tsc --noEmit",
     "testAI": "tsx --test server/modelRouter.test.ts server/rateLimit.test.ts",
     "testProducer": "tsx --test server/producerWorkflow.test.ts",
-    "testWorkflows": "tsx --test server/nextFiveWorkflows.test.ts"
+    "testWorkflows": "tsx --test server/nextFiveWorkflows.test.ts",
+    "testStationEvolution": "tsx --test server/stationEvolution.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
