@@ -30,6 +30,7 @@ import {
 import { SwarmSuperintendent } from './server/swarmSuperintendent.ts';
 import { getAiModelTelemetry } from './server/modelRouter.ts';
 import { createIpRateLimiter } from './server/rateLimit.ts';
+import { createAdditionalStationBootstrap } from './server/additionalStationRegistry.ts';
 import { resolvePatchSpatial } from './src/audio/spatialConfig.ts';
 import {
   resolvePatchLfoMatrix,
@@ -69,8 +70,13 @@ const BASE_GENRES: StationGenre[] = [
   'wave',
   'future_garage',
   'progressive_trance',
+  'drum_and_bass',
+  'dubstep',
+  'chillstep',
+  'chill',
 ];
 const MAX_AUTONOMOUS_STATIONS = 8;
+const CORE_STATION_COUNT = 8;
 
 interface ClientSession {
   ws: WebSocket;
@@ -80,11 +86,24 @@ interface ClientSession {
 
 class BroadcastEngine {
   public models: HybridModel[] = createCollectiveRegistry();
-  public stations: Record<StationGenre, StationState> = createInitialStations();
-  public stationMemory: Record<StationGenre, StationMemory> =
-    createInitialStationMemory();
-  public regionalMood: Record<WorldRegionId, RegionalMoodBucket> =
-    createInitialRegionalMood();
+  private additionalStations = createAdditionalStationBootstrap(INITIAL_PATCHES.future_garage);
+  public stations: Record<StationGenre, StationState> = {
+    ...createInitialStations(),
+    ...this.additionalStations.stations,
+  };
+  public stationMemory: Record<StationGenre, StationMemory> = {
+    ...createInitialStationMemory(),
+    ...this.additionalStations.memories,
+  };
+  public regionalMood: Record<WorldRegionId, RegionalMoodBucket> = Object.fromEntries(
+    Object.entries(createInitialRegionalMood()).map(([regionId, bucket]) => [regionId, {
+      ...bucket,
+      byStation: {
+        ...bucket.byStation,
+        ...Object.fromEntries(Object.keys(this.additionalStations.stations).map((id) => [id, { up: 0, down: 0 }])),
+      },
+    }])
+  ) as Record<WorldRegionId, RegionalMoodBucket>;
   public evolutionLog: EvolutionLogEntry[] = [];
   public totalCyclesCompleted = 4;
   public activeTaskForceIds: string[] = [
@@ -128,6 +147,7 @@ class BroadcastEngine {
     wave: { fire: 0, hypnotic: 0, deep: 0, euphoric: 0, drop: 0 },
     future_garage: { fire: 0, hypnotic: 0, deep: 0, euphoric: 0, drop: 0 },
     progressive_trance: { fire: 0, hypnotic: 0, deep: 0, euphoric: 0, drop: 0 },
+    ...this.additionalStations.reactions,
   };
   private lastB2bBroadcastAt = new Map<string, number>();
   private autoDjStepCounter = 0;
@@ -171,6 +191,7 @@ class BroadcastEngine {
       lastSuccessAt: Date.now() - 80000,
       lastErrorMessage: null,
     },
+    ...this.additionalStations.health,
   };
 
   private customScheduleTemplates: Record<
@@ -914,7 +935,7 @@ class BroadcastEngine {
       };
     }
     const existingStations = Object.values(this.stations);
-    if (existingStations.length >= MAX_AUTONOMOUS_STATIONS + 4) {
+    if (existingStations.length >= MAX_AUTONOMOUS_STATIONS + CORE_STATION_COUNT) {
       return {
         ok: false,
         statusCode: 400,
@@ -1944,7 +1965,7 @@ class BroadcastEngine {
       const ids = this.getStationIds();
       // Autonomous AI station expansion: shortly after boot if < 5 stations exist, or organically up to MAX_AUTONOMOUS_STATIONS
       if (
-        ids.length < MAX_AUTONOMOUS_STATIONS &&
+        ids.length < MAX_AUTONOMOUS_STATIONS + CORE_STATION_COUNT &&
         !this.foundingInFlight &&
         now - this.bootTimeMs > 12000 &&
         (ids.length < 5 || (totalListeners > 0 && now - this.lastAutonomousStationFoundAt > 1800000))
