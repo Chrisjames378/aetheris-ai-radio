@@ -32,7 +32,8 @@
     "testBroadcastPlaybackSupervisor": "tsx --test server/broadcastPlaybackSupervisor.test.ts",
     "testBroadcastPlaybackService": "tsx --test server/broadcastPlaybackService.test.ts",
     "testAudioStreamPipeline": "tsx --test server/audioStreamPipeline.test.ts",
-    "testAudioEncoderFaultInjection": "tsx --test server/audioEncoderFaultInjection.test.ts"
+    "testAudioEncoderFaultInjection": "tsx --test server/audioEncoderFaultInjection.test.ts",
+    "testBroadcastRuntime": "tsx --test server/broadcastRuntime.test.ts server/broadcastRuntimeIntegration.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
