@@ -13,6 +13,7 @@ import { LiveBroadcastView } from './components/LiveBroadcastView';
 import { MidiControllerModal } from './components/MidiControllerModal';
 import { MusicCreatorView } from './components/MusicCreatorView';
 import { MusicLibraryView } from './components/MusicLibraryView';
+import { ProductionWorkspace } from './components/ProductionWorkspace';
 import { MoodReactiveBackgroundCanvas } from './components/MoodReactiveBackgroundCanvas';
 import { ProductionBreakdownModal } from './components/ProductionBreakdownModal';
 import { SuperintendentView } from './components/SuperintendentView';
@@ -1219,6 +1220,8 @@ export default function App() {
 
         {activeTab === 'library' ? (
           <MusicLibraryView />
+        ) : activeTab === 'producer' ? (
+          <ProductionWorkspace />
         ) : loading || !collective ? (
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
