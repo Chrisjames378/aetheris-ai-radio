@@ -21,7 +21,8 @@
     "testLocalDjPlayback": "tsx --test tests/localDjPlayback.test.ts",
     "testAudioMastering": "tsx --test tests/audioMastering.test.ts",
     "testBroadcastReliability": "tsx --test server/broadcastReliability.test.ts",
-    "testBroadcastQueueReplenishment": "tsx --test src/lib/radioQueueReplenishment.test.ts"
+    "testBroadcastQueueReplenishment": "tsx --test src/lib/radioQueueReplenishment.test.ts",
+    "testBroadcastLibraryIngest": "tsx --test server/broadcastLibraryIngest.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
