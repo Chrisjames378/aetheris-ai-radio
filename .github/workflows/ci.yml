@@ -31,6 +31,11 @@ jobs:
         with:
           bun-version: latest
 
+      - name: Install FFmpeg for real audio codec integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ffmpeg
+
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
 
