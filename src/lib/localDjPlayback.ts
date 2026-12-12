@@ -314,21 +314,15 @@ export class LocalDjPlaybackEngine {
         if (entry.overlapSeconds > 0) {
           const fadeIn = new Float32Array(64);
           const fadeOut = new Float32Array(64);
+          const outgoingTrackGain = index === 0 ? lastEntry.gain : appendedSchedule[index - 1].gain;
           for (let point = 0; point < 64; point += 1) {
             const progress = point / 63;
             fadeIn[point] = Math.sin(progress * Math.PI * 0.5) * entry.gain;
-            fadeOut[point] = Math.cos(progress * Math.PI * 0.5) * appendedSchedule[index - 1]?.gain!;
+            fadeOut[point] = Math.cos(progress * Math.PI * 0.5) * outgoingTrackGain;
           }
           // The first appended track fades against the previous queue tail.
-          if (index === 0) {
-            const previousGain = this.gains[this.gains.length - 1];
-            for (let point = 0; point < 64; point += 1) {
-              fadeOut[point] = Math.cos((point / 63) * Math.PI * 0.5) * lastEntry.gain;
-            }
-            previousGain.gain.setValueCurveAtTime(fadeOut, start, entry.overlapSeconds);
-          } else {
-            outgoingGain.gain.setValueCurveAtTime(fadeOut, start, entry.overlapSeconds);
-          }
+          const previousGain = index === 0 ? this.gains[this.gains.length - 1] : outgoingGain;
+          previousGain.gain.setValueCurveAtTime(fadeOut, start, entry.overlapSeconds);
           gainNode.gain.setValueCurveAtTime(fadeIn, start, entry.overlapSeconds);
           this.masterGain!.gain.setValueAtTime(EQUAL_POWER_OVERLAP_HEADROOM, start);
           this.masterGain!.gain.setValueAtTime(EQUAL_POWER_OVERLAP_HEADROOM, start + entry.overlapSeconds);
