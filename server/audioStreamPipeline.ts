@@ -843,6 +843,10 @@ class StationStreamChannel {
     this.lastComposedAt = Date.now();
   }
 
+  public isMusicQueueIdle(): boolean {
+    return this.musicQueue.length === 0 && this.musicCursorBytes === 0 && this.musicGain < 0.01;
+  }
+
   public enqueueMusicPcm(pcm: Buffer): boolean {
     if (!Buffer.isBuffer(pcm) || pcm.length < 4 || pcm.length % 4 !== 0) return false;
     if (this.musicQueueBytes + pcm.length > StationStreamChannel.MAX_MUSIC_QUEUE_BYTES) return false;
@@ -1462,6 +1466,10 @@ export class AudioStreamPipeline {
         this.channels.set(stationId, new StationStreamChannel(stationId, patch));
       }
     }
+  }
+
+  public isMusicQueueIdle(stationId: StationGenre): boolean {
+    return this.channels.get(stationId)?.isMusicQueueIdle() ?? false;
   }
 
   /** Queue already-decoded 44.1kHz stereo signed-16 PCM for the station music mixer. */
