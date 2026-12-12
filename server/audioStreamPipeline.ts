@@ -1282,6 +1282,9 @@ class StationStreamChannel {
       res.status(200);
       res.setHeader('Content-Type', 'audio/ogg');
       res.setHeader('icy-br', '128');
+      // Streaming clients must receive headers even if the encoder needs time
+      // to start or immediately enters its bounded recovery path.
+      res.flushHeaders();
 
       const oggClient: OggStreamClient = {
         res, proc: null, closed: false, restartAttempts: 0,
@@ -1318,6 +1321,9 @@ class StationStreamChannel {
     res.status(200);
     res.setHeader('Content-Type', 'audio/mpeg');
     res.setHeader('icy-br', '192');
+    // Do not make listener connection depend on the first successful encoder
+    // output; send stream headers before starting or recovering the encoder.
+    res.flushHeaders();
 
     if (this.mp3Clients.size === 0 && this.mp3RestartExhausted) {
       this.mp3RestartAttempts = 0;
