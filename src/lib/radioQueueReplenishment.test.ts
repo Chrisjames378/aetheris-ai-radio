@@ -49,3 +49,49 @@ test('broadcast queue removes duplicate track IDs and never returns more than ei
   assert.equal(queue.length, 8);
   assert.equal(new Set(queue.map((item) => item.id)).size, 8);
 });
+
+
+test('replenisher excludes recently played and currently queued tracks', async () => {
+  const { BroadcastQueueReplenisher } = await import('./radioQueueReplenishment.ts');
+  const library = [
+    track({ id: 'played' }), track({ id: 'queued' }), track({ id: 'next' }),
+  ];
+  const replenisher = new BroadcastQueueReplenisher({
+    recentHistoryLimit: 4,
+    loadTracks: async () => library as never[],
+  });
+  replenisher.recordPlayed('played');
+  const batch = await replenisher.replenish(['queued']);
+  assert.deepEqual(batch.tracks.map((item) => item.id), ['next']);
+  assert.equal(batch.exhausted, false);
+  assert.equal(batch.excludedRecentTrackCount, 1);
+});
+
+test('replenisher coalesces concurrent library reads and reports exhaustion without looping', async () => {
+  const { BroadcastQueueReplenisher } = await import('./radioQueueReplenishment.ts');
+  let reads = 0;
+  const replenisher = new BroadcastQueueReplenisher({
+    loadTracks: async () => {
+      reads += 1;
+      await Promise.resolve();
+      return [track({ id: 'only' })] as never[];
+    },
+  });
+  replenisher.recordPlayed('only');
+  const [first, second] = await Promise.all([replenisher.replenish(), replenisher.replenish()]);
+  assert.equal(reads, 1);
+  assert.deepEqual(first.tracks, []);
+  assert.equal(first.exhausted, true);
+  assert.equal(second.exhausted, true);
+});
+
+test('replenisher bounds history and can explicitly reset it', async () => {
+  const { BroadcastQueueReplenisher } = await import('./radioQueueReplenishment.ts');
+  const replenisher = new BroadcastQueueReplenisher({ recentHistoryLimit: 2, loadTracks: async () => [] as never[] });
+  replenisher.recordPlayed('one');
+  replenisher.recordPlayed('two');
+  replenisher.recordPlayed('three');
+  assert.deepEqual(replenisher.getRecentTrackIds(), ['two', 'three']);
+  replenisher.resetHistory();
+  assert.deepEqual(replenisher.getRecentTrackIds(), []);
+});
