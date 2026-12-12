@@ -21,8 +21,11 @@ This runbook tracks the six release gates. A code implementation is not proof of
 - Still required before deployment: instantiate a verifier with the production Firebase project ID, provide a durable tenant-aware station ACL, mount the durable adapters on an encrypted persistent volume and pass these dependencies to `createApp`. The normal server bootstrap deliberately does not enable the route until those deployment-specific dependencies are configured.
 
 ## 4. Server-side playback
-- The stream pipeline currently renders station synthesis. The durable queue is not yet consumed by the audio pipeline.
-- Required: safe media probing/decoding in a resource-limited FFmpeg worker, owner/station ACL check on every read, format normalization to 44.1 kHz stereo PCM, crossfade integration and a strict fallback policy.
+- Implemented foundations: `server/audioAssetDecoder.ts` performs bounded WAV/MP3/OGG decoding to 44.1 kHz stereo signed-16 PCM using fixed FFmpeg arguments, stdin-only media input, a 25 MiB compressed-input cap, five-minute output cap and timeout.
+- `StationStreamChannel` in `server/audioStreamPipeline.ts` accepts decoded PCM through a bounded per-station queue and mixes it with the synthesised bed using smoothed gain; the queue capacity is five minutes of stereo PCM.
+- `BroadcastPlaybackWorker` leases one station queue item, retrieves and re-verifies the owner/station-scoped asset manifest and SHA-256, checks broadcast rights, decodes, submits PCM, waits for the station queue to drain, then completes or retries the queue record.
+- `FileBroadcastAssetStore.getAsset` revalidates asset identity, format, length and SHA-256 on each read.
+- Still outstanding: the worker is not started by normal server bootstrap; there is no configured durable volume or production station ACL; FFmpeg process resource limits rely on the container's CPU/memory limits plus the decoder timeout/output cap; and actual FFmpeg-produced audio has not yet been verified end-to-end through an external listener.
 
 ## 5. Continuous broadcast and listener tests
 - Required: real deployment with persistent volume, stream endpoint smoke tests for MP3/OGG/WAV, reconnect/backpressure tests, multi-hour silence/continuity monitoring and external listener playback verification.
@@ -44,9 +47,9 @@ This runbook tracks the six release gates. A code implementation is not proof of
 
 ### Queue-to-stream implementation status
 
-- Added `server/audioAssetDecoder.ts`: bounded FFmpeg decoding of WAV/MP3/OGG to 44.1kHz stereo signed-16 PCM. The decoder uses a fixed argument list (no shell), stdin/stdout pipes, one decoder thread, a 45-second default timeout, 25MiB compressed-input limit and a 5-minute PCM output ceiling.
-- Added `server/audioStreamPipeline.ts` station music PCM queue and mixer. Decoded tracks are mixed into the existing station output with a reduced synthesiser bed and smoothed music gain; the pipeline exposes queue-drain and cancellation operations.
-- Added `FileBroadcastAssetStore.getAsset`, which reads only the requested owner/station path and rechecks manifest identity, byte length and SHA-256 before returning the file.
-- Added `server/broadcastPlaybackWorker.ts`: leases one queue item for eight minutes, verifies owner/station and explicit broadcast rights, decodes the stored master, submits PCM to the station mixer, waits for the queue to drain and only then marks the queue record complete. Failures are retried; if playback stalls after PCM handoff, the worker clears queued PCM before retrying to avoid replaying stale audio.
-- Added decoder and worker tests, including missing assets, rejected mixer handoff and stalled-playback cleanup. CI now includes both suites.
-- This is not yet a live integrated station worker: the worker has not been started from the server bootstrap, the queue-to-stream path has not been tested with actual FFmpeg-produced audio or listener clients, and deployment still lacks the configured persistent volume and production ACL. Do not enable public upload or claim live music broadcasting until those gates and a physical listener test pass.
+- Added `server/audioAssetDecoder.ts`: fixed-argument FFmpeg decoding of WAV/MP3/OGG to 44.1 kHz stereo signed-16 PCM, with stdin/stdout pipes, one decoder thread, a 45-second default timeout, 25 MiB compressed-input limit and five-minute PCM output ceiling.
+- Added the station PCM queue/mixer to `server/audioStreamPipeline.ts`. It mixes decoded tracks with a reduced synthesiser bed and smoothed gain, with queue-drain and cancellation operations.
+- Added `FileBroadcastAssetStore.getAsset`, which reads only the requested owner/station path and rechecks manifest identity, byte length and SHA-256.
+- Added `server/broadcastPlaybackWorker.ts`: leases one queue item for eight minutes, verifies owner/station and explicit broadcast rights, decodes the stored master, submits PCM to the station mixer, waits for the queue to drain and only then marks the queue record complete. Failures are retried; stalled playback clears queued PCM before retrying.
+- Decoder and worker tests cover malformed/missing assets, rejected mixer handoff, retry behavior and stalled-playback cleanup.
+- Integration is not complete: normal server startup does not start the worker, the durable volume and production ACL are not configured, and real FFmpeg audio has not been confirmed through an external listener. Do not enable public upload or claim live music broadcasting until those gates and a physical listener test pass.
