@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import express from 'express';
 import { createServer, get as httpGet, type IncomingMessage, type ClientRequest } from 'node:http';
 import type { Request, Response } from 'express';
 import { INITIAL_PATCHES } from './collectiveRegistry.ts';
@@ -7,7 +8,8 @@ import { AudioStreamPipeline } from './audioStreamPipeline.ts';
 
 test('decoded music PCM reaches an active WAV listener and the station queue drains', { timeout: 10_000 }, async () => {
   const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
-  const server = createServer((req, res) => {
+  const app = express();
+  app.get('/stream', (req, res) => {
     pipeline.attachHttpStream(
       'witchhouse',
       req as unknown as Request,
@@ -17,6 +19,7 @@ test('decoded music PCM reaches an active WAV listener and the station queue dra
       'WitchHouse',
     );
   });
+  const server = createServer(app);
   const pcm = Buffer.alloc(44_100 * 4 / 2);
   for (let offset = 0; offset < pcm.length; offset += 4) {
     pcm.writeInt16LE(18_000, offset);
