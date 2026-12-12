@@ -4,6 +4,7 @@ import {
   addMusicTrackToPlaylist,
   createMusicPlaylist,
   deleteMusicTrack,
+  getMusicStorageEstimate,
   listMusicPlaylists,
   listMusicProjects,
   listMusicTracks,
@@ -32,7 +33,15 @@ function humanize(value: string): string {
 }
 
 function errorText(error: unknown): string {
+  if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+    return 'Browser storage is full or unavailable. Keep a separate backup, free device/browser space, and retry with fewer or smaller files.';
+  }
   return error instanceof Error ? error.message : 'The local music library operation failed.';
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
 function MusicAssetCard({
@@ -112,6 +121,7 @@ export function MusicLibraryView() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [persistentRequested, setPersistentRequested] = useState<boolean | null>(null);
+  const [storageEstimate, setStorageEstimate] = useState<{ usage: number | null; quota: number | null }>({ usage: null, quota: null });
   const [projectTitle, setProjectTitle] = useState('');
   const [projectDescription, setProjectDescription] = useState('');
   const [projectGenre, setProjectGenre] = useState('');
@@ -143,22 +153,24 @@ export function MusicLibraryView() {
   const [savingAsset, setSavingAsset] = useState(false);
 
   const refresh = useCallback(async () => {
-    const [nextProjects, nextTracks, nextPlaylists] = await Promise.all([
-      listMusicProjects(), listMusicTracks(), listMusicPlaylists(),
+    const [nextProjects, nextTracks, nextPlaylists, nextStorage] = await Promise.all([
+      listMusicProjects(), listMusicTracks(), listMusicPlaylists(), getMusicStorageEstimate(),
     ]);
     setProjects(nextProjects);
     setTracks(nextTracks);
     setPlaylists(nextPlaylists);
+    setStorageEstimate(nextStorage);
   }, []);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([listMusicProjects(), listMusicTracks(), listMusicPlaylists()])
-      .then(([nextProjects, nextTracks, nextPlaylists]) => {
+    Promise.all([listMusicProjects(), listMusicTracks(), listMusicPlaylists(), getMusicStorageEstimate()])
+      .then(([nextProjects, nextTracks, nextPlaylists, nextStorage]) => {
         if (cancelled) return;
         setProjects(nextProjects);
         setTracks(nextTracks);
         setPlaylists(nextPlaylists);
+        setStorageEstimate(nextStorage);
         setLoading(false);
       })
       .catch((error: unknown) => {
@@ -279,6 +291,7 @@ export function MusicLibraryView() {
           <div className="mb-2 flex items-center gap-2 text-amber-300"><HardDrive className="h-4 w-4" aria-hidden="true" /><span className="text-xs font-semibold uppercase tracking-[0.16em]">Device-local library</span></div>
           <h1 id="music-library-heading" className="text-2xl font-semibold tracking-tight">Music Library & Projects</h1>
           <p className="mt-2 max-w-3xl text-sm leading-relaxed text-[#9AA4B2]">Projects, audio, artwork and metadata are stored in IndexedDB in this browser profile, not on Aetheris servers or in your account. Data survives server restarts but can be lost if site data is cleared, browser storage is evicted, or you change device/profile. Export and backup are not built in.</p>
+          <p className="mt-2 max-w-3xl text-xs text-[#9AA4B2]">Browser storage estimate: {storageEstimate.usage !== null && storageEstimate.quota !== null ? `${formatBytes(storageEstimate.usage)} used of ${formatBytes(storageEstimate.quota)} available for this origin` : 'unavailable in this browser'}. This is advisory and not a guarantee of space reserved for Aetheris.</p>
         </div>
         <button type="button" onClick={() => void handlePersistentStorage()} className="rounded-md border border-white/12 px-3 py-2 text-xs text-[#D1D5DB] hover:border-amber-400/40">{persistentRequested ? 'Persistent storage granted' : 'Request persistent storage'}</button>
       </header>

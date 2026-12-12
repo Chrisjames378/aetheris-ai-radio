@@ -85,6 +85,7 @@ const VALID_PROJECT_STATUS: MusicProjectStatus[] = ['in_progress', 'complete', '
 const VALID_PERMISSION: MusicUsagePermission[] = ['unknown', 'personal_only', 'broadcast', 'commercial'];
 const VALID_KINDS: MusicAssetKind[] = ['master', 'stem'];
 const MAX_AUDIO_BYTES = 100 * 1024 * 1024;
+const MAX_ARTWORK_BYTES = 20 * 1024 * 1024;
 let databasePromise: Promise<IDBDatabase> | null = null;
 
 function makeId(prefix: string): string {
@@ -253,6 +254,7 @@ export async function saveMusicTrack(input: SaveMusicTrackInput): Promise<MusicT
     throw new Error('Choose a non-empty audio file before saving.');
   }
   if (input.audioBlob.size > MAX_AUDIO_BYTES) throw new Error('Audio files must be 100 MiB or smaller.');
+  if (input.artworkBlob && input.artworkBlob.size > MAX_ARTWORK_BYTES) throw new Error('Artwork files must be 20 MiB or smaller.');
   const mimeType = (input.mimeType || input.audioBlob.type || 'application/octet-stream').toLowerCase();
   if (!mimeType.startsWith('audio/')) {
     throw new Error('The selected file does not have an audio MIME type.');
@@ -285,6 +287,7 @@ export async function saveMusicTrack(input: SaveMusicTrackInput): Promise<MusicT
       throw new Error('Choose an existing master track as the stem parent.');
     }
   }
+  if (kind === 'master' && input.parentTrackId) throw new Error('A master track cannot have a stem parent.');
   const parent = input.versionOfTrackId
     ? allTracks.find((track) => track.id === input.versionOfTrackId)
     : undefined;
@@ -292,6 +295,9 @@ export async function saveMusicTrack(input: SaveMusicTrackInput): Promise<MusicT
   if (parent && parent.kind !== kind) throw new Error('Versions must keep the same asset type (master or stem).');
   if (parent?.kind === 'stem' && parent.parentTrackId !== input.parentTrackId) {
     throw new Error('A stem revision must remain linked to the same parent master.');
+  }
+  if (parent && (input.projectId || null) !== parent.projectId) {
+    throw new Error('A new version must remain in the same production project as its existing version family.');
   }
   const familyId = parent?.familyId ?? makeId('track-family');
   const now = Date.now();
@@ -437,5 +443,23 @@ export async function requestPersistentMusicStorage(): Promise<boolean> {
     return await navigator.storage.persist();
   } catch {
     return false;
+  }
+}
+
+export interface MusicStorageEstimate {
+  usage: number | null;
+  quota: number | null;
+}
+
+export async function getMusicStorageEstimate(): Promise<MusicStorageEstimate> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.estimate) return { usage: null, quota: null };
+  try {
+    const estimate = await navigator.storage.estimate();
+    return {
+      usage: typeof estimate.usage === 'number' ? estimate.usage : null,
+      quota: typeof estimate.quota === 'number' ? estimate.quota : null,
+    };
+  } catch {
+    return { usage: null, quota: null };
   }
 }
