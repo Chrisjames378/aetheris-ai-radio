@@ -63,6 +63,9 @@ jobs:
       - name: Decoded PCM station mixer integration tests
         run: bun run testAudioStreamPipeline
 
+      - name: MP3 and OGG encoder fault-injection tests
+        run: bun run testAudioEncoderFaultInjection
+
       - name: Durable broadcast playback worker tests
         run: bun run testBroadcastPlaybackWorker
 
