@@ -1231,8 +1231,7 @@ class StationStreamChannel {
 
       const oggClient: OggStreamClient = {
         res, proc: null, closed: false, restartAttempts: 0,
-        restartTimer: null, restartExhausted: false,
-      processStartedAt: 0,
+        restartTimer: null, restartExhausted: false, processStartedAt: 0,
       };
       this.oggClients.add(oggClient);
       this.startOggEncoder(oggClient);
