@@ -37,6 +37,7 @@ import {
   coolDownModel,
   getAiModelTelemetry,
   getModelRoute,
+  getModelCandidates,
   isModelTemporarilyUnavailable,
   recordModelAttempt,
   resolveThinkingLevel,
@@ -248,7 +249,7 @@ async function createInteractionJsonWithFallback(
   const task = config.task ?? 'composition';
   const route = getModelRoute(task);
   const requestedThinking = config.thinkingLevel ?? route.thinkingLevel;
-  const modelCandidates = [...new Set([...(config.preferredModel ? [config.preferredModel] : []), route.primary, ...route.fallbacks])];
+  const modelCandidates = getModelCandidates(task, config.preferredModel);
   let lastError: unknown = null;
 
   for (const model of modelCandidates) {
