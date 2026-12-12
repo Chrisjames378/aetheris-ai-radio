@@ -255,3 +255,13 @@ export function hasEncoderBeenStable(
   }
   return now - startedAt >= stableForMs;
 }
+
+
+/** Only the current, open encoder may claim its first failure event. */
+export function shouldHandleEncoderFailure(
+  isCurrent: boolean,
+  alreadyHandled: boolean,
+  isClosed = false,
+): boolean {
+  return isCurrent && !alreadyHandled && !isClosed;
+}
