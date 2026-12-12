@@ -16,6 +16,7 @@ This document covers both a provider- and transport-independent lifecycle policy
 - The live shared MP3 encoder now has station-local crash recovery: while listeners remain connected it retries up to five times with 1, 2, 4, 8 and 16 second delays. It does not restart when the station has no MP3 listeners, and an explicit fresh listener session can reset an exhausted retry budget.
 - Each OGG/Opus listener encoder now has its own bounded recovery (up to five retries at 1, 2, 4, 8 and 16 seconds). The HTTP listener is retained during restart; exhaustion closes only that listener's response. Intentional disconnect/server stop cancels pending retries.
 - MP3 and OGG process exits/failures and restart counts are exposed in station delivery health. Recovery does not restart the station synthesizer or other listeners.
+- Encoder stdout handlers discard late buffered output from a process that is no longer the active MP3 encoder or the current per-listener OGG encoder. This prevents stale frames from a failed process being mixed into a replacement listener stream.
 - WAV, MP3 and OGG listener cleanup is tied to the HTTP response `close` event, so the listener remains registered for the lifetime of the streaming response rather than being removed when the incoming request completes.
 - Events require monotonic timestamps; error text is capped at 240 characters.
 - A heartbeat is stale only when age is strictly greater than the timeout.
