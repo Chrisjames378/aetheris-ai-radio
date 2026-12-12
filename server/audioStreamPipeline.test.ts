@@ -761,7 +761,7 @@ for (const format of ['mp3', 'ogg'] as const) {
         exited,
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('injected encoder did not exit')), 2_000)),
       ]);
-      client.destroy();
+      client?.destroy();
       response.destroy();
 
       // The failed process schedules its first retry after one second. Closing
