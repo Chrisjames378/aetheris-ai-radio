@@ -16,9 +16,11 @@ A new version is created by importing an asset and selecting a compatible existi
 
 IndexedDB is local to the browser profile, device, and web origin. It does not use Firebase, server storage, a cloud database, or cross-device sync. Data remains available across application/backend server restarts when the same origin and browser profile are used; changing hostnames/origins, ports in development, browser profiles, or devices creates a different store.
 
-The UI warns that browser/site-data clearing, private-browsing cleanup, device cleanup, storage pressure/eviction, profile removal, or device loss can remove the data. A user can request `navigator.storage.persist()` from the Library page; the browser may decline, and a grant is not a backup guarantee. Export/restore and cloud backup are not implemented. Keep original files and an independent backup.
+The UI warns that browser/site-data clearing, private-browsing cleanup, device cleanup, storage pressure/eviction, profile removal, or device loss can remove the data. A user can request `navigator.storage.persist()` from the Library page; the browser may decline, and a grant is not a backup guarantee.
 
-Audio and artwork stay in the browser. They are not sent to Aetheris servers by library operations. Existing cloud-auth/preset functions are not used for music-library assets.
+The Library can export a ZIP archive containing project/track/playlist metadata, original audio, artwork and SHA-256 digests. Restore checks the archive version, file set, metadata references, per-asset limits and every media digest before writing. A valid restore replaces the current browser library in one IndexedDB transaction. A failed validation or aborted transaction leaves existing records unchanged. Restore prompts the user before replacing the library. ZIP export is limited to 200 MiB and 2,000 tracks; total uncompressed media is limited to 256 MiB. Large assets can also be downloaded individually from their track cards. Keep backups on another device or storage service.
+
+Audio and artwork stay in the browser until the user explicitly exports an archive or downloads an original. They are not sent to Aetheris servers by library operations. Supabase Storage is a future integration choice, not enabled by this PR; the app still has no cloud music bucket, cross-device media sync or cloud restore.
 
 ## Rights and provider notes
 
@@ -28,4 +30,4 @@ PR #17's full-song provider remains disabled by default and requires its owner-c
 
 ## Validation
 
-Run `npm run testMusicLibrary` to exercise the actual IndexedDB database in headless Chromium. The test runner uses `CHROMIUM_BIN` if set, otherwise `chromium` on `PATH`; it creates a temporary browser profile, writes a project/master/artwork/version/stem/playlist, exits Chromium, starts a new Chromium process with the same profile, and verifies the records and blobs survived. It does not make audio playable-content or provider-generation claims. The test uses small fixture blobs, not production audio.
+Run `npm run testMusicLibrary` to exercise the actual IndexedDB database in headless Chromium. The test runner uses `CHROMIUM_BIN` if set, otherwise `chromium` on `PATH`; it creates a temporary browser profile, writes project/master/artwork/version/stem/playlist and 12 MiB audio plus 2 MiB artwork fixtures, exits Chromium, starts a new process with the same profile, and verifies persistence. It then round-trips a ZIP backup, checks media hashes and MIME metadata, rejects tampered audio, and checks that an aborted restore transaction does not clear records. The test fixtures are generated test bytes, not playable music, and do not test actual browser quota exhaustion or Android memory limits.

@@ -21,6 +21,7 @@ import {
   type MusicTrackStatus,
   type MusicUsagePermission,
 } from '../lib/musicLibrary';
+import { exportMusicLibraryBackup, restoreMusicLibraryBackup } from '../lib/musicLibraryBackup';
 
 const FIELD_CLASS = 'w-full rounded-md border border-white/12 bg-[#0B0D11] px-3 py-2 text-sm text-[#F1F3F5] outline-none focus:border-amber-500/60';
 const LABEL_CLASS = 'mb-1.5 block text-xs font-medium text-[#AEB6C2]';
@@ -106,6 +107,7 @@ function MusicAssetCard({
         {track.providerPrompt && <details className="text-xs text-[#AEB6C2] sm:col-span-2"><summary className="cursor-pointer">Creative direction / source notes</summary><p className="mt-2 whitespace-pre-wrap rounded-md bg-[#080A0D] p-3">{track.providerPrompt}</p></details>}
         <div className="flex flex-wrap gap-2 sm:col-span-2">
           {audioUrl && <a href={audioUrl} download={downloadName} className="inline-flex items-center gap-2 rounded-md border border-white/12 px-3 py-2 text-xs text-[#F1F3F5] hover:border-amber-400/40"><Download className="h-3.5 w-3.5" aria-hidden="true" />Download audio</a>}
+          {artworkUrl && <a href={artworkUrl} download={`${downloadName.replace(/\.[^.]+$/, '')}-artwork`} className="inline-flex items-center gap-2 rounded-md border border-white/12 px-3 py-2 text-xs text-[#F1F3F5] hover:border-amber-400/40"><Download className="h-3.5 w-3.5" aria-hidden="true" />Download artwork</a>}
           <button type="button" onClick={() => onDelete(track)} className="inline-flex items-center gap-2 rounded-md border border-red-400/20 px-3 py-2 text-xs text-red-200 hover:bg-red-500/10"><Trash2 className="h-3.5 w-3.5" aria-hidden="true" />Delete local asset</button>
         </div>
       </div>
@@ -151,6 +153,7 @@ export function MusicLibraryView() {
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [artworkFile, setArtworkFile] = useState<File | null>(null);
   const [savingAsset, setSavingAsset] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     const [nextProjects, nextTracks, nextPlaylists, nextStorage] = await Promise.all([
@@ -256,6 +259,37 @@ export function MusicLibraryView() {
     setNotice(granted ? 'The browser granted persistent-storage protection for this site. Keep your own backups; this is not cloud sync.' : 'Persistent storage was not granted or is unavailable. Data may be evicted or cleared by browser settings.');
   }
 
+  async function handleExportBackup() {
+    setLoadError(null); setNotice(null); setBackupBusy(true);
+    try {
+      const backup = await exportMusicLibraryBackup();
+      const url = URL.createObjectURL(backup);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `aetheris-music-library-${new Date().toISOString().slice(0, 10)}.zip`;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      setNotice(`Backup downloaded (${(backup.size / (1024 * 1024)).toFixed(1)} MiB). Store another copy outside this browser and device.`);
+    } catch (error) { setLoadError(errorText(error)); }
+    finally { setBackupBusy(false); }
+  }
+
+  async function handleRestoreBackup(file: File | undefined, input: HTMLInputElement) {
+    if (!file) return;
+    setLoadError(null); setNotice(null);
+    if (!window.confirm('Restore this backup? It will replace every project, track, stem, version, playlist, and metadata record in this browser library. The current library will not be changed if backup validation fails.')) {
+      input.value = '';
+      return;
+    }
+    setBackupBusy(true);
+    try {
+      const restored = await restoreMusicLibraryBackup(file);
+      await refresh();
+      setNotice(`Restored ${restored.projects} projects, ${restored.tracks} tracks, and ${restored.playlists} playlists (${(restored.totalMediaBytes / (1024 * 1024)).toFixed(1)} MiB of media).`);
+    } catch (error) { setLoadError(errorText(error)); }
+    finally { setBackupBusy(false); input.value = ''; }
+  }
+
   async function toggleFavorite(track: MusicTrack) {
     try { await updateMusicTrack(track.id, { favorite: !track.favorite }); await refresh(); }
     catch (error) { setLoadError(errorText(error)); }
@@ -290,10 +324,15 @@ export function MusicLibraryView() {
         <div>
           <div className="mb-2 flex items-center gap-2 text-amber-300"><HardDrive className="h-4 w-4" aria-hidden="true" /><span className="text-xs font-semibold uppercase tracking-[0.16em]">Device-local library</span></div>
           <h1 id="music-library-heading" className="text-2xl font-semibold tracking-tight">Music Library & Projects</h1>
-          <p className="mt-2 max-w-3xl text-sm leading-relaxed text-[#9AA4B2]">Projects, audio, artwork and metadata are stored in IndexedDB in this browser profile, not on Aetheris servers or in your account. Data survives server restarts but can be lost if site data is cleared, browser storage is evicted, or you change device/profile. Export and backup are not built in.</p>
+          <p className="mt-2 max-w-3xl text-sm leading-relaxed text-[#9AA4B2]">Projects, audio, artwork and metadata stay in IndexedDB in this browser profile. They survive server restarts, but this is not cloud storage or cross-device sync. Download a ZIP backup and keep it somewhere separate from this browser and device.</p>
           <p className="mt-2 max-w-3xl text-xs text-[#9AA4B2]">Browser storage estimate: {storageEstimate.usage !== null && storageEstimate.quota !== null ? `${formatBytes(storageEstimate.usage)} used of ${formatBytes(storageEstimate.quota)} available for this origin` : 'unavailable in this browser'}. This is advisory and not a guarantee of space reserved for Aetheris.</p>
+          <p className="mt-2 max-w-3xl text-xs leading-relaxed text-amber-200/80">Backup limits: ZIP up to 200 MiB, 2,000 tracks, 256 MiB total media, 100 MiB per audio file, and 20 MiB per artwork image. Browser/device storage can be lower.</p>
         </div>
-        <button type="button" onClick={() => void handlePersistentStorage()} className="rounded-md border border-white/12 px-3 py-2 text-xs text-[#D1D5DB] hover:border-amber-400/40">{persistentRequested ? 'Persistent storage granted' : 'Request persistent storage'}</button>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={backupBusy || loading} onClick={() => void handleExportBackup()} className="rounded-md border border-white/12 px-3 py-2 text-xs text-[#D1D5DB] hover:border-amber-400/40 disabled:opacity-50">{backupBusy ? 'Working…' : 'Download library backup'}</button>
+          <label className="cursor-pointer rounded-md border border-white/12 px-3 py-2 text-xs text-[#D1D5DB] hover:border-amber-400/40">Restore backup<input className="sr-only" type="file" accept=".zip,application/zip" disabled={backupBusy || loading} onChange={(event) => void handleRestoreBackup(event.target.files?.[0], event.currentTarget)} /></label>
+          <button type="button" onClick={() => void handlePersistentStorage()} className="rounded-md border border-white/12 px-3 py-2 text-xs text-[#D1D5DB] hover:border-amber-400/40">{persistentRequested ? 'Persistent storage granted' : 'Request persistent storage'}</button>
+        </div>
       </header>
 
       {loadError && <div role="alert" className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-200">{loadError}<button type="button" className="ml-3 underline" onClick={() => setLoadError(null)}>Dismiss</button></div>}
@@ -313,7 +352,7 @@ export function MusicLibraryView() {
 
           <section className="space-y-3 rounded-xl border border-white/8 bg-[#111419]/90 p-4" aria-labelledby="save-asset-heading">
             <div className="flex items-center gap-2"><Upload className="h-4 w-4 text-amber-300" aria-hidden="true" /><h2 id="save-asset-heading" className="font-semibold">Import master, stem or revision</h2></div>
-            <p className="text-xs leading-relaxed text-[#87909C]">Audio and artwork remain on this device. Audio files are limited to 100 MiB each; actual available storage depends on the browser and device. MP3/WAV are recommended. The permission fields record your own provenance; Aetheris does not verify rights or grant a license.</p>
+            <p className="text-xs leading-relaxed text-[#87909C]">Audio and artwork remain on this device. Audio files are limited to 100 MiB each; browser/device quota may be lower. ZIP backup restore replaces this browser library after all files and checksums validate. The permission fields record your own provenance; Aetheris does not verify rights or grant a license.</p>
             <form onSubmit={(event) => void handleSaveAsset(event)} className="grid gap-3 sm:grid-cols-2">
               <label><span className={LABEL_CLASS}>Audio file · MP3/WAV or other audio</span><input id="music-library-audio" className={`${FIELD_CLASS} file:mr-2 file:border-0 file:bg-transparent file:text-xs`} type="file" accept="audio/*,.mp3,.wav" required onChange={(event) => setAudioFile(event.target.files?.[0] ?? null)} /></label>
               <label><span className={LABEL_CLASS}>Artwork · optional image</span><input id="music-library-artwork" className={FIELD_CLASS} type="file" accept="image/*" onChange={(event) => setArtworkFile(event.target.files?.[0] ?? null)} /></label>

@@ -166,8 +166,15 @@ function runTransaction<T>(
           resolve(result);
         }
       };
-      activeTransaction.onerror = () => reject(activeTransaction.error ?? new Error('The local music-library transaction failed.'));
-      activeTransaction.onabort = () => reject(activeTransaction.error ?? new Error('The local music-library transaction was aborted.'));
+      const transactionFailure = (fallback: string) => {
+        const cause = activeTransaction.error;
+        if (cause?.name === 'QuotaExceededError') {
+          return new Error('Browser storage is full. Export a library backup, download originals, or free device storage, then retry. Existing library records were not intentionally deleted.');
+        }
+        return cause ?? new Error(fallback);
+      };
+      activeTransaction.onerror = () => reject(transactionFailure('The local music-library transaction failed.'));
+      activeTransaction.onabort = () => reject(transactionFailure('The local music-library transaction was aborted.'));
       schedule(activeTransaction, (value) => {
         result = value;
         resultIsSet = true;
@@ -462,4 +469,23 @@ export async function getMusicStorageEstimate(): Promise<MusicStorageEstimate> {
   } catch {
     return { usage: null, quota: null };
   }
+}
+
+export async function replaceMusicLibrary(
+  projects: MusicProject[],
+  tracks: MusicTrack[],
+  playlists: MusicPlaylist[]
+): Promise<void> {
+  await runTransaction([PROJECTS, TRACKS, PLAYLISTS], 'readwrite', (transaction, setResult) => {
+    const projectStore = transaction.objectStore(PROJECTS);
+    const trackStore = transaction.objectStore(TRACKS);
+    const playlistStore = transaction.objectStore(PLAYLISTS);
+    projectStore.clear();
+    trackStore.clear();
+    playlistStore.clear();
+    for (const project of projects) projectStore.put(project);
+    for (const track of tracks) trackStore.put(track);
+    for (const playlist of playlists) playlistStore.put(playlist);
+    setResult(undefined);
+  });
 }
