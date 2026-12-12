@@ -55,6 +55,9 @@ jobs:
       - name: Broadcast audio decoder safety tests
         run: bun run testAudioAssetDecoder
 
+      - name: Decoded PCM station mixer integration tests
+        run: bun run testAudioStreamPipeline
+
       - name: Durable broadcast playback worker tests
         run: bun run testBroadcastPlaybackWorker
 
