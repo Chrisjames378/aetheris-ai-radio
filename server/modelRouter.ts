@@ -105,7 +105,9 @@ export function getModelRoute(task: AiTask): ModelRoute {
 export function resolveThinkingLevel(modelId: string, requested: ThinkingLevel): ThinkingLevel {
   const model = modelId.toLowerCase();
   if (model.includes('gemini-4-carbon') || model.includes('gemini-4-argon')) {
-    return requested === 'xhigh' || requested === 'minimal' ? 'high' : requested;
+    if (requested === 'xhigh') return 'high';
+    if (requested === 'minimal') return 'low';
+    return requested;
   }
   if (model.includes('gemini-4-neon') || model.includes('gemini-4-hydrogen')) {
     return requested === 'minimal' ? 'low' : requested;
