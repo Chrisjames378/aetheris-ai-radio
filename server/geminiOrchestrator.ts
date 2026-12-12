@@ -36,6 +36,7 @@ import {
   AiTask,
   coolDownModel,
   getAiModelTelemetry,
+  getAiInteractionTimeoutMs,
   getModelRoute,
   getModelCandidates,
   isModelTemporarilyUnavailable,
@@ -77,6 +78,13 @@ function getGeminiClients(): { ai: GoogleGenAI; v1betaAi: GoogleGenAI } {
   return { ai: cachedDefaultAi, v1betaAi: cachedV1BetaAi };
 }
 
+function getInteractionRequestOptions() {
+  return {
+    timeout_ms: getAiInteractionTimeoutMs(),
+    retries: { strategy: 'none' as const },
+  };
+}
+
 const embeddingCache = new Map<string, number[]>();
 
 function cosineSimilarity(a: number[], b: number[]): number {
@@ -102,6 +110,15 @@ export interface ParsedGeminiError {
   isQuotaExhausted: boolean;
   isTransientUnavailable: boolean;
   retryAfterMs?: number;
+}
+
+function isProviderRequestTimeout(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const name =
+    err && typeof err === 'object' && 'name' in err
+      ? String((err as { name?: unknown }).name ?? '')
+      : '';
+  return /timeout|timed out|etimedout/i.test(`${name} ${raw}`);
 }
 
 function extractEmbeddedApiMessage(raw: string): string | null {
@@ -150,7 +167,8 @@ export function parseGeminiError(err: unknown): ParsedGeminiError {
     raw.includes('DEADLINE_EXCEEDED') ||
     lower.includes('high demand') ||
     lower.includes('temporarily unavailable') ||
-    lower.includes('overloaded');
+    lower.includes('overloaded') ||
+    isProviderRequestTimeout(err);
 
   if (isTransient) {
     return {
@@ -269,7 +287,7 @@ async function createInteractionJsonWithFallback(
           max_output_tokens: maxOutputTokens,
           thinking_level: modelThinking as 'low' | 'medium' | 'high' | 'minimal',
         },
-      });
+      }, getInteractionRequestOptions());
 
     const telemetry = getAiModelTelemetry().models.find((entry) => entry.modelId === model);
     if (telemetry?.cooldownUntil) continue;
@@ -318,6 +336,10 @@ async function createInteractionJsonWithFallback(
 
         if (parsed.isTransientUnavailable) {
           coolDownModel(model, 90 * 1000, 'Temporary provider/model outage.');
+          if (isProviderRequestTimeout(err)) {
+            console.warn(`[AI router] ${task}: ${model} request timed out; trying next model without retry.`);
+            break;
+          }
           if (attempt === 0) {
             await sleep(500);
             continue;
@@ -349,7 +371,7 @@ async function createInteractionJsonWithFallback(
                 max_output_tokens: maxOutputTokens,
                 thinking_level: 'high',
               },
-            });
+            }, getInteractionRequestOptions());
             recordModelAttempt(model, task, 'success', Date.now() - retryStartedAt);
             return {
               ...extractInteractionOutput(retry as never),

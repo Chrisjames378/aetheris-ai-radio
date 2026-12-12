@@ -68,6 +68,22 @@ const MODEL_ENV: Record<AiTask, string> = {
   station_discovery: 'AETHERIS_MODEL_STATION_DISCOVERY',
 };
 
+export const DEFAULT_AI_INTERACTION_TIMEOUT_MS = 45_000;
+const MIN_AI_INTERACTION_TIMEOUT_MS = 5_000;
+const MAX_AI_INTERACTION_TIMEOUT_MS = 120_000;
+
+export function getAiInteractionTimeoutMs(): number {
+  const raw = process.env.AETHERIS_AI_INTERACTION_TIMEOUT_MS?.trim();
+  if (!raw) return DEFAULT_AI_INTERACTION_TIMEOUT_MS;
+
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return DEFAULT_AI_INTERACTION_TIMEOUT_MS;
+  return Math.min(
+    MAX_AI_INTERACTION_TIMEOUT_MS,
+    Math.max(MIN_AI_INTERACTION_TIMEOUT_MS, Math.round(parsed))
+  );
+}
+
 const stats = new Map<string, ModelStats>();
 
 function getStats(modelId: string): ModelStats {
