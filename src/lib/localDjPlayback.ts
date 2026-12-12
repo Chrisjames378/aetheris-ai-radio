@@ -28,6 +28,7 @@ const MAX_SOURCE_BYTES = 25 * 1024 * 1024;
 const MAX_TRACK_SECONDS = 300;
 const MAX_TOTAL_CHANNEL_SAMPLES = 24_000_000;
 const MAX_OVERLAP_SECONDS = 12;
+const EQUAL_POWER_OVERLAP_HEADROOM = 1 / Math.SQRT2;
 
 export function calculatePlaybackRmsGain(channels: readonly Float32Array[]): number {
   if (!channels.length || channels.length > 2 || channels.some((channel) => !channel.length || channel.length !== channels[0].length)) {
@@ -78,6 +79,7 @@ export class LocalDjPlaybackEngine {
   private context: AudioContext | null = null;
   private sources: AudioBufferSourceNode[] = [];
   private gains: GainNode[] = [];
+  private masterGain: GainNode | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private baseTime = 0;
   private schedule: LocalDjScheduleEntry[] = [];
@@ -127,6 +129,10 @@ export class LocalDjPlaybackEngine {
       });
       const schedule = buildLocalDjSchedule(decoded.map((buffer, index) => ({ id: tracks[index].id, durationSeconds: buffer.duration, gain: gains[index] })), overlapSeconds);
       const baseTime = context.currentTime + 0.15;
+      const masterGain = context.createGain();
+      masterGain.gain.setValueAtTime(1, baseTime);
+      masterGain.connect(context.destination);
+      this.masterGain = masterGain;
       const endTime = schedule[schedule.length - 1].startOffsetSeconds + schedule[schedule.length - 1].durationSeconds;
       this.schedule = schedule;
       this.sources = [];
@@ -136,7 +142,7 @@ export class LocalDjPlaybackEngine {
         const gainNode = context.createGain();
         source.buffer = buffer;
         source.connect(gainNode);
-        gainNode.connect(context.destination);
+        gainNode.connect(masterGain);
         const entry = schedule[index];
         const start = baseTime + entry.startOffsetSeconds;
         gainNode.gain.setValueAtTime(index === 0 || entry.overlapSeconds === 0 ? entry.gain : 0, start);
@@ -148,6 +154,9 @@ export class LocalDjPlaybackEngine {
           const fadeOut = new Float32Array(64);
           for (let point = 0; point < fadeOut.length; point += 1) fadeOut[point] = Math.cos((point / (fadeOut.length - 1)) * Math.PI * 0.5) * schedule[index - 1].gain;
           outgoing.gain.setValueCurveAtTime(fadeOut, start, entry.overlapSeconds);
+          masterGain.gain.setValueAtTime(EQUAL_POWER_OVERLAP_HEADROOM, start);
+          masterGain.gain.setValueAtTime(EQUAL_POWER_OVERLAP_HEADROOM, start + entry.overlapSeconds);
+          masterGain.gain.linearRampToValueAtTime(1, start + entry.overlapSeconds + 0.01);
         }
         source.start(start);
         this.sources.push(source);
@@ -173,8 +182,11 @@ export class LocalDjPlaybackEngine {
     const context = this.context;
     if (!context || this.snapshot.status !== 'playing') return;
     const position = Math.max(0, Math.min(this.snapshot.durationSeconds, context.currentTime - baseTime));
-    let index = this.schedule.findIndex((entry) => position >= entry.startOffsetSeconds && position < entry.startOffsetSeconds + entry.durationSeconds);
-    if (index < 0) index = this.schedule.length - 1;
+    let index = 0;
+    for (let candidate = 0; candidate < this.schedule.length; candidate += 1) {
+      if (position >= this.schedule[candidate].startOffsetSeconds) index = candidate;
+      else break;
+    }
     const track = this.tracks[index];
     this.emit({ positionSeconds: position, trackIndex: index, currentTrackId: track.id, currentTrackTitle: track.title });
   }
@@ -205,6 +217,8 @@ export class LocalDjPlaybackEngine {
     }
     this.sources = [];
     this.gains = [];
+    this.masterGain?.disconnect();
+    this.masterGain = null;
     this.schedule = [];
     this.tracks = [];
     const context = this.context;
