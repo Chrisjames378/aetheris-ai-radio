@@ -62,6 +62,9 @@ jobs:
         if: hashFiles('tests/automaticDjQueue.test.ts') != ''
         run: bun run testDjQueue
 
+      - name: Local DJ playback engine tests
+        run: bun run testLocalDjPlayback
+
       - name: Production frontend build
         run: bun run build
 
