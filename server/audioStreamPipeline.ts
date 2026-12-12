@@ -779,7 +779,8 @@ class StationStreamChannel {
   private totalSamplesRendered = 0;
   private lastComposedAt = Date.now();
   private lastRmsDb = -60;
-  private lastPeakDb = -60;\n  private silenceMonitor: StationSilenceMonitorState = createStationSilenceMonitorState();
+  private lastPeakDb = -60;
+  private silenceMonitor: StationSilenceMonitorState = createStationSilenceMonitorState();
   private droppedWavBlocks = 0;
   private droppedMp3Chunks = 0;
   private droppedOggChunks = 0;
@@ -914,7 +915,8 @@ class StationStreamChannel {
     this.totalSamplesRendered += BLOCK_FRAMES;
     const rms = Math.sqrt(sumSq / (BLOCK_FRAMES * 2));
     this.lastRmsDb = Number(Math.max(-60, 20 * Math.log10(Math.max(1e-4, rms))).toFixed(1));
-    this.lastPeakDb = Number(Math.max(-60, 20 * Math.log10(Math.max(1e-4, peak))).toFixed(1));\n    this.silenceMonitor = updateStationSilenceMonitor(this.silenceMonitor, this.lastRmsDb);
+    this.lastPeakDb = Number(Math.max(-60, 20 * Math.log10(Math.max(1e-4, peak))).toFixed(1));
+    this.silenceMonitor = updateStationSilenceMonitor(this.silenceMonitor, this.lastRmsDb);
 
     // Push into rolling PCM pre-roll buffer
     this.ringChunks.push(pcm);
@@ -1357,7 +1359,11 @@ class StationStreamChannel {
     this.mp3FrameRingBytes = 0;
   }
 
-  public getSilenceStatus(): StationSilenceMonitorState {\n    return { ...this.silenceMonitor };\n  }\n\n  public getHttpListenerCount(): number {
+  public getSilenceStatus(): StationSilenceMonitorState {
+    return { ...this.silenceMonitor };
+  }
+
+  public getHttpListenerCount(): number {
     return this.wavClients.size + this.mp3Clients.size + this.oggClients.size;
   }
 
@@ -1576,7 +1582,9 @@ export class AudioStreamPipeline {
           oggEncoderActive: station.oggEncoderActive,
           rmsDb: station.rmsDb,
           peakDb: station.peakDb,
-          audioSilent: isStationAudioSilent(station.rmsDb),\n          sustainedAudioSilence: this.channels.get(stationId)?.getSilenceStatus().sustainedSilence ?? false,\n          consecutiveSilentBlocks: this.channels.get(stationId)?.getSilenceStatus().silentBlocks ?? 0,
+          audioSilent: isStationAudioSilent(station.rmsDb),
+          sustainedAudioSilence: this.channels.get(stationId)?.getSilenceStatus().sustainedSilence ?? false,
+          consecutiveSilentBlocks: this.channels.get(stationId)?.getSilenceStatus().silentBlocks ?? 0,
           delivery: this.channels.get(stationId)?.getDeliveryHealth() ?? null,
           renderHealth: this.stationTickHealth.get(stationId) ?? {
             totalFailures: 0,
