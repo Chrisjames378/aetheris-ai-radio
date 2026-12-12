@@ -52,6 +52,9 @@ jobs:
       - name: Broadcast library ingest tests
         run: bun run testBroadcastLibraryIngest
 
+      - name: Firebase ID token verification tests
+        run: bun run testFirebaseIdToken
+
       - name: Producer workflow tests
         run: bun run testProducerWorkflow
 
