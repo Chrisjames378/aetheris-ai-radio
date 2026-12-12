@@ -1,5 +1,5 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
-import { calculateBroadcastRetryDelay, decideEncoderRecovery, isCurrentEncoderProcess, hasEncoderBeenStable, recordStationRenderOutcome, shouldRecoverStationRender, type StationRenderHealth } from './broadcastReliability.ts';
+import { calculateBroadcastRetryDelay, decideEncoderRecovery, isCurrentEncoderProcess, shouldHandleEncoderFailure, hasEncoderBeenStable, recordStationRenderOutcome, shouldRecoverStationRender, type StationRenderHealth } from './broadcastReliability.ts';
 import type { Request, Response } from 'express';
 import { normToParamValue } from '../src/audio/automationConfig.ts';
 import {
@@ -1005,9 +1005,10 @@ class StationStreamChannel {
     });
     let failureHandled = false;
     const handleFailure = (reason: string) => {
-      if (failureHandled || client.proc !== proc || client.closed) return;
+      if (!shouldHandleEncoderFailure(client.proc === proc, failureHandled, client.closed)) return;
       failureHandled = true;
       client.proc = null;
+      try { if (!proc.killed) proc.kill('SIGTERM'); } catch { /* Process may already have exited. */ }
       this.oggEncoderFailureCount += 1;
       const recoveryDecision = decideEncoderRecovery(client.closed ? 0 : 1, client.restartAttempts);
       if (recoveryDecision === 'no-listeners') return;
@@ -1096,7 +1097,7 @@ class StationStreamChannel {
 
     let failureHandled = false;
     const handleFailure = (reason: string) => {
-      if (failureHandled || this.mp3Encoder !== proc) return;
+      if (!shouldHandleEncoderFailure(this.mp3Encoder === proc, failureHandled)) return;
       failureHandled = true;
       this.mp3Encoder = null;
       this.mp3EncoderFailureCount += 1;
