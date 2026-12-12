@@ -15,8 +15,10 @@ This runbook tracks the six release gates. A code implementation is not proof of
 - One writer host per volume is required. A transactional database queue is required before multi-host or multi-region scaling.
 
 ## 3. Authenticated upload endpoint
-- Firebase token verification and fail-closed middleware are already implemented as independent modules.
-- Still required: configure a Firebase project ID, connect middleware to the route, add a bounded multipart upload parser, verify station ownership in a durable authorization store, and audit rights confirmation. Do not expose an upload route until all checks are wired and tested end-to-end.
+- Implemented dependency-injected route: `server/broadcastUploadRouter.ts`, mounted by `createApp` only when explicit `broadcastUpload` dependencies are supplied.
+- Uses Firebase bearer verification, derives owner identity exclusively from the verified UID, applies an upload rate limit, accepts bounded raw WAV/MP3/OGG audio, requires explicit rights confirmation and calls the shared ingest service.
+- Route tests cover missing authentication, spoofed owner headers, rights confirmation and station authorization. CI test command: `bun run testBroadcastUploadRouter`.
+- Still required before deployment: instantiate a verifier with the production Firebase project ID, provide a durable tenant-aware station ACL, mount the durable adapters on an encrypted persistent volume and pass these dependencies to `createApp`. The normal server bootstrap deliberately does not enable the route until those deployment-specific dependencies are configured.
 
 ## 4. Server-side playback
 - The stream pipeline currently renders station synthesis. The durable queue is not yet consumed by the audio pipeline.
@@ -33,3 +35,8 @@ This runbook tracks the six release gates. A code implementation is not proof of
 ## Deployment safety
 - No production secrets, volume, database, route, deployment or DNS are changed by this branch.
 - Do not deploy until a persistent volume is mounted, Firebase project configuration and durable station authorization are provided, and CI plus end-to-end audio checks pass.
+
+
+### Upload API contract (when explicitly enabled)
+
+`POST /api/broadcast/library/:stationId/:trackId` with `Authorization: Bearer <Firebase ID token>`, raw audio body and one supported Content-Type (`audio/wav`, `audio/x-wav`, `audio/mpeg`, `audio/mp3`, `audio/ogg`, `application/ogg`). Required headers: `X-Track-Title`, `X-Track-Genre`, `X-Duration-Seconds`, `X-Rights-Status` (`approved` or `on_air`), `X-Usage-Permission` (`broadcast` or `commercial`), and `X-Rights-Confirmed: true`. Owner identity is always the verified token UID; any client-supplied owner field is ignored. Upload body is capped at 25 MiB and requests are rate-limited. This is an API contract, not a currently enabled public endpoint.
