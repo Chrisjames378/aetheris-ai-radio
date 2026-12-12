@@ -9,7 +9,7 @@ export interface AudioAssetManifest {
 export function validateAudioAssetManifest(asset: AudioAssetManifest): string[] {
   const errors: string[] = [];
   if (!asset.id.trim() || !asset.projectId.trim()) errors.push('Asset and project IDs are required.');
-  if (!asset.fileName.trim() || asset.fileName.includes('/') || asset.fileName.includes('\\\\') || asset.fileName === '.' || asset.fileName === '..') errors.push('File name must be a plain file name.');
+  if (!asset.fileName.trim() || asset.fileName.includes('/') || asset.fileName.includes('\\') || asset.fileName === '.' || asset.fileName === '..') errors.push('File name must be a plain file name.');
   if (!Number.isSafeInteger(asset.byteLength) || asset.byteLength <= 0) errors.push('Asset size must be a positive safe integer.');
   if (!/^[a-f0-9]{64}$/i.test(asset.sha256)) errors.push('SHA-256 must contain exactly 64 hexadecimal characters.');
   if (!Number.isFinite(asset.createdAt) || asset.createdAt < 0) errors.push('Creation timestamp is invalid.');
