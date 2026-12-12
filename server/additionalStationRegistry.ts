@@ -1,4 +1,4 @@
-import type { StationMemory, StationState, SynthPatch } from '../src/types/radio.ts';
+import type { SegmentType, StationMemory, StationState, SynthPatch } from '../src/types/radio.ts';
 import { ADDITIONAL_STATION_PROFILES } from '../src/lib/stationProfiles.ts';
 
 export type AdditionalStationId = (typeof ADDITIONAL_STATION_PROFILES)[number]['id'];
