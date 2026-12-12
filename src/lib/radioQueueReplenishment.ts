@@ -47,3 +47,76 @@ export async function loadBroadcastQueueFromLibrary(options: BroadcastQueueOptio
   const tracks = await listMusicTracks();
   return selectBroadcastQueueTracks(tracks, options);
 }
+
+
+export interface BroadcastQueueReplenisherOptions extends BroadcastQueueOptions {
+  /** Keep this many recent IDs out of the next batch to prevent immediate repeats. */
+  recentHistoryLimit?: number;
+  /** Injectable library reader keeps replenishment deterministic in tests. */
+  loadTracks?: () => Promise<MusicTrack[]>;
+}
+
+export interface BroadcastQueueBatch {
+  tracks: LocalDjTrack[];
+  excludedRecentTrackCount: number;
+  exhausted: boolean;
+}
+
+/**
+ * Produces the next bounded batch when the playback host asks for more.
+ * It never starts audio or silently loops the same track; the host decides
+ * when to request and append the next batch at a safe queue boundary.
+ */
+export class BroadcastQueueReplenisher {
+  private recentTrackIds: string[] = [];
+  private pending: Promise<BroadcastQueueBatch> | null = null;
+  private readonly historyLimit: number;
+  private readonly loadTracks: () => Promise<MusicTrack[]>;
+
+  constructor(private readonly options: BroadcastQueueReplenisherOptions = {}) {
+    this.historyLimit = options.recentHistoryLimit ?? 16;
+    if (!Number.isInteger(this.historyLimit) || this.historyLimit < 0 || this.historyLimit > 128) {
+      throw new Error('Recent broadcast history must be between zero and 128 tracks.');
+    }
+    this.loadTracks = options.loadTracks ?? listMusicTracks;
+  }
+
+  recordPlayed(trackId: string): void {
+    if (!trackId.trim()) return;
+    this.recentTrackIds = [...this.recentTrackIds.filter((id) => id !== trackId), trackId]
+      .slice(-this.historyLimit);
+  }
+
+  getRecentTrackIds(): string[] {
+    return [...this.recentTrackIds];
+  }
+
+  async replenish(currentQueueTrackIds: readonly string[] = []): Promise<BroadcastQueueBatch> {
+    if (this.pending) return this.pending;
+    const recent = this.recentTrackIds.slice(-this.historyLimit);
+    const excluded = [...new Set([...recent, ...currentQueueTrackIds])];
+    const task = (async () => {
+      const libraryTracks = await this.loadTracks();
+      const tracks = selectBroadcastQueueTracks(libraryTracks, {
+        genre: this.options.genre,
+        maxTracks: this.options.maxTracks,
+        excludeTrackIds: excluded,
+      });
+      return {
+        tracks,
+        excludedRecentTrackCount: recent.length,
+        exhausted: tracks.length === 0,
+      };
+    })();
+    this.pending = task;
+    try {
+      return await task;
+    } finally {
+      if (this.pending === task) this.pending = null;
+    }
+  }
+
+  resetHistory(): void {
+    this.recentTrackIds = [];
+  }
+}
