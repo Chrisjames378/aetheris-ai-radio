@@ -189,3 +189,13 @@ export function recordStationRenderOutcome(
     shouldLog,
   };
 }
+
+
+/** True only while output belongs to the currently assigned, open encoder process. */
+export function isCurrentEncoderProcess<T extends object>(
+  activeProcess: T | null | undefined,
+  sourceProcess: T,
+  closed = false,
+): boolean {
+  return !closed && activeProcess === sourceProcess;
+}
