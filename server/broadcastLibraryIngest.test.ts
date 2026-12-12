@@ -35,6 +35,7 @@ function dependencies(options: {
   authorized?: boolean;
   failStore?: boolean;
   failQueue?: boolean;
+  alreadyStored?: boolean;
   onDelete?: (id: string) => void;
 } = {}) {
   const stored: string[] = [];
@@ -48,7 +49,9 @@ function dependencies(options: {
       store: {
         put: async (asset: { assetId: string }) => {
           if (options.failStore) throw new Error('storage unavailable');
+          if (options.alreadyStored) return false;
           stored.push(asset.assetId);
+          return true;
         },
         delete: async (id: string) => { deleted.push(id); options.onDelete?.(id); },
       },
@@ -179,4 +182,12 @@ test('default storage asset ID is stable across identical ingest retries', async
   const { createId: _changedId, ...changedDeps } = changedHarness.deps;
   const changed = await ingestBroadcastMaster(input({ bytes: changedBytes }), changedDeps);
   assert.notEqual(first.assetId, changed.assetId);
+});
+
+
+test('does not delete a pre-existing content-addressed object when retry queue handoff fails', async () => {
+  const harness = dependencies({ failQueue: true, alreadyStored: true });
+  await assert.rejects(() => ingestBroadcastMaster(input(), harness.deps), (error: unknown) =>
+    error instanceof BroadcastIngestError && error.code === 'QUEUE_FAILED');
+  assert.deepEqual(harness.deleted, []);
 });
