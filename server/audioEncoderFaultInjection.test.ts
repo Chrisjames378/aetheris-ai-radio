@@ -127,3 +127,75 @@ for (const format of ['mp3', 'ogg'] as const) {
     }
   });
 }
+
+
+for (const format of ['mp3', 'ogg'] as const) {
+  test(`${format.toUpperCase()} pending encoder recovery is cancelled when its listener disconnects`, {
+    timeout: 6_000,
+  }, async () => {
+    const processes: FakeEncoderProcess[] = [];
+    const spawnEncoder = (() => {
+      const process = new FakeEncoderProcess();
+      processes.push(process);
+      setImmediate(() => process.stdout.write(Buffer.from([0x01])));
+      return process;
+    }) as unknown as typeof import('node:child_process').spawn;
+    const pipeline = new AudioStreamPipeline(INITIAL_PATCHES, spawnEncoder);
+    const app = express();
+    app.get('/stream', (req, res) => {
+      pipeline.attachHttpStream(
+        'witchhouse',
+        req as unknown as Request,
+        res as unknown as Response,
+        format,
+        'Nocturne Veil',
+        'WitchHouse',
+      );
+    });
+    const server = createServer(app);
+    let request: ClientRequest | undefined;
+    let response: IncomingMessage | undefined;
+
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      assert.ok(address && typeof address !== 'string');
+      response = await new Promise<IncomingMessage>((resolve, reject) => {
+        request = httpGet({ host: '127.0.0.1', port: address.port, path: '/stream' }, resolve);
+        request.setTimeout(3_000, () => reject(new Error(`${format} disconnect test listener timed out`)));
+        request.once('error', reject);
+      });
+      assert.equal(response.statusCode, 200);
+      assert.equal(processes.length, 1);
+
+      if (format === 'ogg') {
+        processes[0].emit('exit', 17, null);
+        await waitFor(
+          () => pipeline.getOperationalStatus().stations.find((item) => item.stationId === 'witchhouse')?.delivery?.oggEncoderRestartingListeners === 1,
+          'OGG retry should be pending before listener disconnect',
+        );
+      } else {
+        processes[0].emit('error', new Error('injected MP3 process failure'));
+        await waitFor(
+          () => pipeline.getOperationalStatus().stations.find((item) => item.stationId === 'witchhouse')?.delivery?.mp3EncoderFailureCount === 1,
+          'MP3 retry should be pending before listener disconnect',
+        );
+      }
+
+      request?.destroy();
+      response.destroy();
+      await waitFor(
+        () => pipeline.getTelemetryMap().witchhouse.activeHttpListeners === 0,
+        'disconnect should remove the failed encoder listener',
+      );
+      await new Promise((resolve) => setTimeout(resolve, 1_150));
+      assert.equal(processes.length, 1, 'a disconnected listener must not trigger an orphan encoder restart');
+    } finally {
+      request?.destroy();
+      response?.destroy();
+      pipeline.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+}
