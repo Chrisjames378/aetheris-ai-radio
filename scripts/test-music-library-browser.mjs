@@ -12,11 +12,14 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const chromium = process.env.CHROMIUM_BIN || 'chromium';
 const tempDir = await mkdtemp(path.join(tmpdir(), 'aetheris-library-test-'));
 const bundlePath = path.join(tempDir, 'musicLibrary.test.js');
+const backupBundlePath = path.join(tempDir, 'musicLibraryBackup.test.js');
+const zipBundlePath = path.join(tempDir, 'fflate.test.js');
 const htmlPath = path.join(projectRoot, 'tests/music-library-browser.html');
 const profileDir = path.join(tempDir, 'chromium-profile');
+const integrationProfileDir = path.join(tempDir, 'chromium-integration-profile');
 let server;
 
-async function launchBrowser(url) {
+async function launchBrowser(url, selectedProfileDir = profileDir) {
   const child = spawn(chromium, [
     '--headless',
     '--no-sandbox',
@@ -24,11 +27,12 @@ async function launchBrowser(url) {
     '--disable-dev-shm-usage',
     '--disable-background-networking',
     '--disable-extensions',
+    '--autoplay-policy=no-user-gesture-required',
     '--no-first-run',
     '--no-default-browser-check',
     '--remote-debugging-port=0',
     '--remote-allow-origins=*',
-    `--user-data-dir=${profileDir}`,
+    `--user-data-dir=${selectedProfileDir}`,
     url,
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
@@ -51,8 +55,8 @@ async function launchBrowser(url) {
   return { child, debugPort };
 }
 
-async function runBrowser(url) {
-  const { child, debugPort } = await launchBrowser(url);
+async function runBrowser(url, options = {}) {
+  const { child, debugPort } = await launchBrowser(url, options.profileDir ?? profileDir);
   let socket;
   try {
     let target;
@@ -116,6 +120,8 @@ async function runBrowser(url) {
 try {
   process.chdir(projectRoot);
   await build({ entryPoints: [path.join(projectRoot, 'src/lib/musicLibrary.ts')], outfile: bundlePath, bundle: true, format: 'esm', platform: 'browser' });
+  await build({ entryPoints: [path.join(projectRoot, 'src/lib/musicLibraryBackup.ts')], outfile: backupBundlePath, bundle: true, format: 'esm', platform: 'browser' });
+  await build({ entryPoints: [path.join(projectRoot, 'node_modules/fflate/esm/browser.js')], outfile: zipBundlePath, bundle: true, format: 'esm', platform: 'browser' });
   const html = await readFile(htmlPath);
   server = createServer(async (request, response) => {
     try {
@@ -126,6 +132,12 @@ try {
       } else if (pathname === '/musicLibrary.test.js') {
         response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
         response.end(await readFile(bundlePath));
+      } else if (pathname === '/musicLibraryBackup.test.js') {
+        response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+        response.end(await readFile(backupBundlePath));
+      } else if (pathname === '/fflate.test.js') {
+        response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+        response.end(await readFile(zipBundlePath));
       } else {
         response.writeHead(404);
         response.end('Not found');
@@ -144,7 +156,9 @@ try {
   const baseUrl = `http://127.0.0.1:${address.port}/tests/music-library-browser.html`;
   await runBrowser(`${baseUrl}?phase=write`);
   await runBrowser(`${baseUrl}?phase=reload`);
-  console.log('IndexedDB browser persistence tests passed across separate Chromium processes.');
+  await runBrowser(`${baseUrl}?phase=backup`);
+  await runBrowser(`${baseUrl}?phase=integration`, { profileDir: integrationProfileDir });
+  console.log('IndexedDB persistence, backup/restore, and synthetic Creator workflow tests passed across separate Chromium processes.');
 } finally {
   if (server) await new Promise((resolve) => server.close(resolve));
   await rm(tempDir, { recursive: true, force: true });

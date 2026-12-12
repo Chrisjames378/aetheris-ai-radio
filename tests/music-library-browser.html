@@ -11,10 +11,13 @@
         listMusicPlaylists,
         listMusicProjects,
         listMusicTracks,
+        replaceMusicLibrary,
         saveMusicProject,
         saveMusicTrack,
         updateMusicTrack,
       } from '/musicLibrary.test.js';
+      import { exportMusicLibraryBackup, restoreMusicLibraryBackup } from '/musicLibraryBackup.test.js';
+      import { strFromU8, unzipSync, zipSync } from '/fflate.test.js';
 
       const out = document.getElementById('result');
       const phase = new URLSearchParams(location.search).get('phase');
@@ -25,6 +28,23 @@
       }
       function pass() {
         out.textContent = `MUSIC_LIBRARY_TESTS_PASSED:${checks}`;
+      }
+
+      function makeSyntheticWav(frequency = 440) {
+        const sampleRate = 8_000;
+        const frames = 2_000;
+        const buffer = new ArrayBuffer(44 + frames * 2);
+        const view = new DataView(buffer);
+        const writeText = (offset, text) => [...text].forEach((char, index) => view.setUint8(offset + index, char.charCodeAt(0)));
+        writeText(0, 'RIFF'); view.setUint32(4, buffer.byteLength - 8, true); writeText(8, 'WAVE');
+        writeText(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true); view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * 2, true);
+        view.setUint16(32, 2, true); view.setUint16(34, 16, true); writeText(36, 'data');
+        view.setUint32(40, frames * 2, true);
+        for (let frame = 0; frame < frames; frame += 1) {
+          view.setInt16(44 + frame * 2, Math.round(Math.sin(2 * Math.PI * frequency * frame / sampleRate) * 4_000), true);
+        }
+        return new Blob([buffer], { type: 'audio/wav' });
       }
 
       try {
@@ -110,6 +130,15 @@
           const playlist = await createMusicPlaylist('Test playlist');
           await addMusicTrackToPlaylist(playlist.id, master.id);
           await updateMusicTrack(master.id, { favorite: true, status: 'approved' });
+          const largeAudioBytes = new Uint8Array(12 * 1024 * 1024).fill(0xA5);
+          const largeArtworkBytes = new Uint8Array(2 * 1024 * 1024).fill(0x5A);
+          const largeTrack = await saveMusicTrack({
+            projectId: project.id,
+            title: 'Large media backup fixture',
+            genre: 'Electronic',
+            audioBlob: new Blob([largeAudioBytes], { type: 'audio/mpeg' }),
+            artworkBlob: new Blob([largeArtworkBytes], { type: 'image/webp' }),
+          });
           const listed = await listMusicTracks();
           assert(listed.some((track) => track.id === stem.id && track.parentTrackId === master.id), 'stem should link to its master');
           assert(version.version === 2 && version.familyId === master.familyId, 'new version should continue its version family');
@@ -120,7 +149,8 @@
           assert(rejectedCrossParentStemVersion, 'stem revisions should retain the same parent master');
           assert(listed.some((track) => track.id === retainedStem.id && track.parentTrackId === null), 'deleting a master should keep its stem but clear the dangling parent link');
           assert((await listMusicProjects()).some((entry) => entry.id === project.id), 'project should be readable after write');
-          localStorage.setItem('aetheris-library-browser-test-ids', JSON.stringify({ projectId: project.id, masterId: master.id, versionId: version.id, stemId: stem.id, retainedStemId: retainedStem.id, playlistId: playlist.id }));
+          assert(largeTrack.audioBytes === 12 * 1024 * 1024, '12 MiB audio fixture should be accepted and stored');
+          localStorage.setItem('aetheris-library-browser-test-ids', JSON.stringify({ projectId: project.id, masterId: master.id, versionId: version.id, stemId: stem.id, retainedStemId: retainedStem.id, playlistId: playlist.id, largeTrackId: largeTrack.id }));
           pass();
         } else if (phase === 'reload') {
           const ids = JSON.parse(localStorage.getItem('aetheris-library-browser-test-ids') || '{}');
@@ -131,6 +161,7 @@
           const version = tracks.find((entry) => entry.id === ids.versionId);
           const stem = tracks.find((entry) => entry.id === ids.stemId);
           const retainedStem = tracks.find((entry) => entry.id === ids.retainedStemId);
+          const largeTrack = tracks.find((entry) => entry.id === ids.largeTrackId);
           const playlist = playlists.find((entry) => entry.id === ids.playlistId);
           assert(Boolean(project), 'project should survive browser restart');
           assert(Boolean(master?.audioBlob && master.audioBlob.size === 8), 'audio Blob bytes should survive browser restart');
@@ -142,6 +173,124 @@
           assert(Boolean(stem?.kind === 'stem' && stem.parentTrackId === master?.id), 'stem relationship should persist');
           assert(Boolean(retainedStem?.kind === 'stem' && retainedStem.parentTrackId === null), 'unlinked stem should survive browser restart without a dangling master reference');
           assert(Boolean(playlist?.trackIds.includes(master?.id)), 'playlist membership should persist');
+          assert(Boolean(largeTrack?.audioBlob.size === 12 * 1024 * 1024 && largeTrack.artworkBlob?.size === 2 * 1024 * 1024), 'large audio and artwork blobs should persist across browser restart');
+          pass();
+        } else if (phase === 'backup') {
+          const ids = JSON.parse(localStorage.getItem('aetheris-library-browser-test-ids') || '{}');
+          const backup = await exportMusicLibraryBackup();
+          assert(backup.type === 'application/zip' && backup.size > 12 * 1024 * 1024, 'export should produce a ZIP that contains original media');
+          const before = await listMusicTracks();
+          const restored = await restoreMusicLibraryBackup(backup);
+          assert(restored.tracks === before.length, 'restore should report every restored asset');
+          assert(restored.totalMediaBytes >= 14 * 1024 * 1024, 'restore should report the archived audio and artwork bytes');
+          const afterRestore = await listMusicTracks();
+          const restoredLarge = afterRestore.find((track) => track.id === ids.largeTrackId);
+          assert(Boolean(restoredLarge?.audioBlob.size === 12 * 1024 * 1024 && restoredLarge.artworkBlob?.type === 'image/webp' && restoredLarge.artworkBlob.size === 2 * 1024 * 1024), 'restore should preserve exact audio, artwork bytes, and artwork MIME type');
+          const archive = unzipSync(new Uint8Array(await backup.arrayBuffer()));
+          const manifest = JSON.parse(strFromU8(archive['manifest.json']));
+          const largeMetadata = manifest.tracks.find((track) => track.id === ids.largeTrackId);
+          const damaged = new Uint8Array(archive[largeMetadata.audioPath]);
+          damaged[0] ^= 0xFF;
+          archive[largeMetadata.audioPath] = damaged;
+          const tampered = new Blob([zipSync(archive, { level: 0 })], { type: 'application/zip' });
+          let checksumRejected = false;
+          try { await restoreMusicLibraryBackup(tampered); }
+          catch (error) { checksumRejected = error instanceof Error && error.message.includes('integrity check failed'); }
+          assert(checksumRejected, 'tampered audio should be rejected by its SHA-256 validation');
+          assert((await listMusicTracks()).length === before.length, 'failed validation must leave the restored library intact');
+          const oversizedBytes = new Uint8Array(await backup.arrayBuffer());
+          const oversizedView = new DataView(oversizedBytes.buffer);
+          let oversizedEntryPatched = false;
+          for (let offset = 0; offset + 46 < oversizedBytes.length; offset += 1) {
+            if (oversizedView.getUint32(offset, true) !== 0x02014b50) continue;
+            const nameLength = oversizedView.getUint16(offset + 28, true);
+            const name = new TextDecoder().decode(oversizedBytes.subarray(offset + 46, offset + 46 + nameLength));
+            if (name.endsWith('.audio')) {
+              oversizedView.setUint32(offset + 24, 101 * 1024 * 1024, true);
+              oversizedEntryPatched = true;
+              break;
+            }
+          }
+          assert(oversizedEntryPatched, 'test should locate an audio central-directory entry');
+          let oversizedRejected = false;
+          try { await restoreMusicLibraryBackup(new Blob([oversizedBytes], { type: 'application/zip' })); }
+          catch (error) { oversizedRejected = error instanceof Error && error.message.includes('per-file size limit'); }
+          assert(oversizedRejected, 'oversized declared ZIP entries should be rejected before extraction');
+          assert((await listMusicTracks()).length === before.length, 'oversize rejection must not alter library records');
+          const missingArchive = unzipSync(new Uint8Array(await backup.arrayBuffer()));
+          const missingManifest = JSON.parse(strFromU8(missingArchive['manifest.json']));
+          delete missingArchive[missingManifest.tracks[0].audioPath];
+          let missingAssetRejected = false;
+          try { await restoreMusicLibraryBackup(new Blob([zipSync(missingArchive, { level: 0 })], { type: 'application/zip' })); }
+          catch (error) { missingAssetRejected = error instanceof Error && error.message.includes('integrity check failed'); }
+          assert(missingAssetRejected, 'missing media assets should be rejected');
+          assert((await listMusicTracks()).length === before.length, 'missing-asset rejection must not change the library');
+          const traversalArchive = unzipSync(new Uint8Array(await backup.arrayBuffer()));
+          traversalArchive['../outside.txt'] = new TextEncoder().encode('unexpected path');
+          let traversalRejected = false;
+          try { await restoreMusicLibraryBackup(new Blob([zipSync(traversalArchive, { level: 0 })], { type: 'application/zip' })); }
+          catch (error) { traversalRejected = error instanceof Error && error.message.includes('unexpected path'); }
+          assert(traversalRejected, 'unsafe ZIP paths should be rejected before extraction');
+          assert((await listMusicTracks()).length === before.length, 'path-rejection must not change the library');
+          const projects = await listMusicProjects();
+          const playlists = await listMusicPlaylists();
+          const invalidProject = { ...projects[0], id: 'rollback-fixture', title: () => 'not cloneable' };
+          let abortedWriteRejected = false;
+          try { await replaceMusicLibrary([...projects, invalidProject], afterRestore, playlists); }
+          catch { abortedWriteRejected = true; }
+          assert(abortedWriteRejected, 'a failed IndexedDB write should reject restore');
+          assert((await listMusicTracks()).length === before.length, 'aborted restore transaction must not clear existing assets');
+          assert((await listMusicProjects()).every((project) => project.id !== 'rollback-fixture'), 'aborted restore transaction must not leave partial metadata');
+          pass();
+        } else if (phase === 'integration') {
+          const project = await saveMusicProject({ title: 'Synthetic Creator Workflow', genre: 'Test tone' });
+          // This fixture stands in for a Creator result and deliberately avoids the paid provider route.
+          const syntheticAudio = makeSyntheticWav();
+          assert(syntheticAudio.size > 4_000, 'synthetic Creator fixture should contain PCM audio bytes');
+          const decoded = await new AudioContext().decodeAudioData(await syntheticAudio.arrayBuffer());
+          assert(decoded.numberOfChannels === 1 && Math.abs(decoded.duration - 0.25) < 0.01, 'synthetic WAV should decode as playable PCM audio');
+          const player = document.createElement('audio');
+          player.src = URL.createObjectURL(syntheticAudio);
+          await new Promise((resolve, reject) => {
+            player.oncanplay = resolve;
+            player.onerror = () => reject(new Error('Synthetic WAV could not be loaded by the browser audio element.'));
+            player.load();
+          });
+          await player.play();
+          assert(!player.paused, 'synthetic Creator audio should start playback in Chromium');
+          player.pause();
+          const master = await saveMusicTrack({
+            projectId: project.id, title: 'Synthetic Creator Master', genre: 'Test tone', provider: 'Synthetic Creator fixture',
+            providerModel: 'offline-test', providerPrompt: '440 Hz test tone; no provider call', status: 'review',
+            mimeType: 'audio/wav', audioBlob: syntheticAudio,
+          });
+          const revisionAudio = makeSyntheticWav(660);
+          const revision = await saveMusicTrack({
+            projectId: project.id, versionOfTrackId: master.id, title: 'Synthetic Creator Master revised',
+            genre: 'Test tone', provider: 'Synthetic Creator fixture', mimeType: 'audio/wav', audioBlob: revisionAudio,
+          });
+          assert(revision.version === 2 && revision.familyId === master.familyId, 'new Creator revision should remain in the master family');
+          const backup = await exportMusicLibraryBackup();
+          assert(backup.type === 'application/zip' && backup.size > 0, 'synthetic project should export as a ZIP backup');
+          await replaceMusicLibrary([], [], []);
+          assert((await listMusicTracks()).length === 0, 'test library should be cleared before restore');
+          const restored = await restoreMusicLibraryBackup(backup);
+          const restoredTracks = await listMusicTracks();
+          const restoredRevision = restoredTracks.find((track) => track.id === revision.id);
+          assert(restored.tracks === 2 && restoredRevision?.version === 2, 'restore should recover project and version history');
+          const restoredDecoded = await new AudioContext().decodeAudioData(await restoredRevision.audioBlob.arrayBuffer());
+          assert(restoredDecoded.numberOfChannels === 1 && Math.abs(restoredDecoded.duration - 0.25) < 0.01, 'restored version should still decode for playback');
+          const restoredPlayer = document.createElement('audio');
+          restoredPlayer.src = URL.createObjectURL(restoredRevision.audioBlob);
+          await new Promise((resolve, reject) => {
+            restoredPlayer.oncanplay = resolve;
+            restoredPlayer.onerror = () => reject(new Error('Restored WAV could not be loaded by the browser audio element.'));
+            restoredPlayer.load();
+          });
+          await restoredPlayer.play();
+          assert(!restoredPlayer.paused, 'restored audio should start playback in Chromium');
+          restoredPlayer.pause();
+          assert((await listMusicProjects()).some((entry) => entry.id === project.id), 'restored Creator project should remain linked');
           pass();
         } else {
           throw new Error('Unknown test phase.');
