@@ -30,7 +30,7 @@ import {
 import { SwarmSuperintendent } from './server/swarmSuperintendent.ts';
 import { getAiModelTelemetry } from './server/modelRouter.ts';
 import { createIpRateLimiter } from './server/rateLimit.ts';
-import { createAdditionalStationBootstrap } from './server/additionalStationRegistry.ts';
+import { createAdditionalStationBootstrap, createAdditionalStationScheduleTemplates } from './server/additionalStationRegistry.ts';
 import { resolvePatchSpatial } from './src/audio/spatialConfig.ts';
 import {
   resolvePatchLfoMatrix,
@@ -194,10 +194,10 @@ class BroadcastEngine {
     ...this.additionalStations.health,
   };
 
-  private customScheduleTemplates: Record<
+  private customScheduleTemplates: Partial<Record<
     StationGenre,
     { title: string; directive: string; type: SegmentType }[]
-  > = {};
+  >> = createAdditionalStationScheduleTemplates();
 
   private readonly SCHEDULE_TEMPLATES: Record<
     string,
