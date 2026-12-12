@@ -245,13 +245,6 @@ test('WAV listener can disconnect and reconnect to the running station', { timeo
   let secondResponse: IncomingMessage | undefined;
   pipeline.start();
 
-  const connect = () => new Promise<IncomingMessage>((resolve, reject) => {
-    const request = httpGet({ host: '127.0.0.1', port: (server.address() as import('node:net').AddressInfo).port, path: '/stream' }, resolve);
-    request.setTimeout(5_000, () => reject(new Error('WAV reconnect request timed out')));
-    request.once('error', reject);
-    return request;
-  });
-
   try {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
