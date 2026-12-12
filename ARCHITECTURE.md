@@ -13,8 +13,8 @@ The architecture separates **control-plane intelligence** (server-side multi-age
 │                    SERVER CONTROL PLANE (server.ts)                     │
 │                                                                         │
 │  ┌──────────────────────┐       ┌────────────────────────────────────┐  │
-│  │  512-Model Collective │◀─────▶│    Superintendent Orchestrator     │  │
-│  │  (collectiveRegistry) │       │  (geminiOrchestrator / Gemini 4)   │  │
+│  │  512 logical specialist roles │◀─────▶│    Superintendent Orchestrator     │  │
+│  │  (collectiveRegistry) │       │  (Gemini 4 task router)   │  │
 │  └──────────────────────┘       └─────────────────┬──────────────────┘  │
 │                                                   │                     │
 │                                    Evolved SynthPatch + TTS WAV         │
@@ -44,7 +44,21 @@ The architecture separates **control-plane intelligence** (server-side multi-age
 
 ## 2. Multi-Model Contribution Matrix (512-Model Collective)
 
-The 512 models (`H-001` through `H-512` in `server/collectiveRegistry.ts`) are partitioned into six functional clusters. For each synthesis cycle, the **Superintendent** drafts a 6-model cross-cluster task force assigned to the target station.
+The 512 records (`H-001` through `H-512` in `server/collectiveRegistry.ts`) are logical specialist roles partitioned into six functional clusters; they are not 512 separately provisioned hosted LLM instances. For each synthesis cycle, the **Superintendent** drafts a six-role cross-cluster task force. Actual provider calls are multiplexed through `server/modelRouter.ts`, which routes work to a small set of real Gemini model endpoints by task and falls back in order when a model is unavailable or quota-limited.
+
+### Runtime model routing — *Actual provider inference*
+
+| Task | Default model | Thinking | Fallback direction |
+| --- | --- | --- | --- |
+| Long-form composition & station design | `gemini-4-carbon` | High | Argon → Neon → Hydrogen → Flash → Flash-Lite |
+| Independent critique & patch refinement | `gemini-4-neon` | High / Medium | Argon → Hydrogen → Flash → Flash-Lite |
+| Live listener and DJ dialogue | `gemini-4-hydrogen` | Low | Flash → Flash-Lite |
+| Semantic recall | `gemini-embedding-2` | Embeddings | No generation-model fallback |
+| Spoken audio | `gemini-3.8-flash-tts` | TTS | `gemini-3.8-flash-lite-tts` |
+
+Patch evaluation runs as an independent two-model critic council by default: the routed evaluator (Neon by default) and a second opinion model (Argon by default) run in parallel. Their structured scores are averaged, next-focus votes are reconciled, and confidence is calibrated down when the models disagree. If one critic fails due to quota, model access or availability, the healthy result is retained. Set `AETHERIS_AI_COUNCIL_ENABLED=false` to disable the second call or `AETHERIS_AI_COUNCIL_MODEL` to choose another model. This is an actual second provider inference, not a synthetic H-### persona.
+
+Model identifiers and thinking-level support are maintained in `server/modelRouter.ts` and should be reviewed against Google's model lifecycle before upgrades. TTS uses `GenerateContent`; the Gemini 3.8 TTS models are not supported by the Interactions API. Runtime telemetry is available from `/api/ai/models/status` and `/api/health.aiModelRouting`.
 
 ### A. Harmonic Cluster — *Melody, Scale & Chord Architecture*
 - **Responsibilities**: Selects tonal center (`rootMidi`), modal scale intervals (`scaleIntervals`), 16-step `bass` and `lead` scale-degree sequences (`0..14` or `null`), and 4-bar `padChords` voicings.
@@ -65,7 +79,7 @@ The 512 models (`H-001` through `H-512` in `server/collectiveRegistry.ts`) are p
 - **Responsibilities**: Tunes non-linear soft-clip waveshaper drive (`drive`), algorithmic impulse reverb wet mix (`reverbMix`), stereo delay feedback/mix (`delayMix`), and master bus compression (`-14 dB` threshold, `4:1` ratio) to guarantee consistent broadcast loudness across genre switches.
 
 ### E. Broadcast Cluster — *Topic Synthesis & Spoken Continuity*
-- **Responsibilities**: Converts station state, evolution breakthroughs, and live listener prompts into natural 2-host radio dialogue (`gemini-4-hydrogen`) and multi-speaker WAV audio (`gemini-3.8-flash-tts`), coordinating automatic music ducking.
+- **Responsibilities**: Converts station state, evolution breakthroughs, and live listener prompts into natural 2-host radio dialogue (task-routed through `gemini-4-hydrogen` by default) and multi-speaker WAV audio (`gemini-3.8-flash-tts`), coordinating automatic music ducking.
 
 ### F. Superintendent (`H-001`–`H-016`) — *Consensus & Self-Improvement*
 - **Responsibilities**: Evaluates the station's previous `SynthPatch` and `EvolutionLogEntry` history, enforces genre invariants (`GENRE_SPEC` BPM/swing bounds and structured `Type.OBJECT` JSON schema), resolves cross-cluster parameter conflicts, increments participating models' `synergyWeight` (`+0.04` per cycle), and advances the collective's `convergenceMode`.
