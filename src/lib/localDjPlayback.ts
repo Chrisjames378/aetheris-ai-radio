@@ -187,9 +187,9 @@ export class LocalDjPlaybackEngine {
       context.addEventListener('statechange', this.contextStateHandler);
       this.timer = setInterval(() => this.updatePosition(baseTime), 250);
       this.sources[this.sources.length - 1]?.addEventListener('ended', () => {
-        if (this.snapshot.status === 'playing') {
+        if (this.snapshot.status === 'playing' && !this.intentionalPause && this.context === context) {
           this.emit({ status: 'ended', currentTrackId: null, currentTrackTitle: null, positionSeconds: endTime, message: 'DJ queue finished.' });
-          this.clearTimer();
+          void this.releaseEndedPlayback(context);
         }
       }, { once: true });
     } catch (error) {
@@ -197,6 +197,28 @@ export class LocalDjPlaybackEngine {
       this.emit({ status: 'error', message: error instanceof Error ? error.message : 'Could not start local DJ playback.' });
       throw error;
     }
+  }
+
+  private async releaseEndedPlayback(context: AudioContext): Promise<void> {
+    this.clearTimer();
+    for (const source of this.sources) {
+      try { source.disconnect(); } catch { /* already disconnected */ }
+    }
+    for (const gain of this.gains) {
+      try { gain.disconnect(); } catch { /* already disconnected */ }
+    }
+    this.sources = [];
+    this.gains = [];
+    this.masterGain?.disconnect();
+    this.masterGain = null;
+    this.outputGain?.disconnect();
+    this.outputGain = null;
+    if (this.contextStateHandler) context.removeEventListener('statechange', this.contextStateHandler);
+    this.contextStateHandler = null;
+    this.context = null;
+    this.schedule = [];
+    this.tracks = [];
+    if (context.state !== 'closed') await context.close().catch(() => undefined);
   }
 
   private updatePosition(baseTime: number) {
@@ -235,6 +257,7 @@ export class LocalDjPlaybackEngine {
   }
 
   async stop(): Promise<void> {
+    this.intentionalPause = true;
     this.clearTimer();
     for (const source of this.sources) {
       try { source.stop(); } catch { /* source may not have started */ }
