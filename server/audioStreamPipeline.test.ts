@@ -970,3 +970,113 @@ test('sustained silence recovery rebuilds synth state once per episode without d
   }
 });
 
+
+
+for (const formatCase of [
+  { format: 'mp3' as const, contentType: 'audio/mpeg', minimumBytes: 512 },
+  { format: 'ogg' as const, contentType: 'audio/ogg', minimumBytes: 256 },
+]) {
+  test(`${formatCase.format.toUpperCase()} station survives repeated listener reconnect cycles`, {
+    skip: !ffmpegAvailableForStreamTests,
+    timeout: 35_000,
+  }, async () => {
+    const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
+    const app = express();
+    app.get('/stream', (req, res) => {
+      pipeline.attachHttpStream(
+        'witchhouse',
+        req as unknown as Request,
+        res as unknown as Response,
+        formatCase.format,
+        'Nocturne Veil',
+        'WitchHouse',
+      );
+    });
+    const server = createServer(app);
+    const requests: ClientRequest[] = [];
+    const responses: IncomingMessage[] = [];
+    pipeline.start();
+
+    const connectAndReceiveAudio = async (cycle: number) => {
+      const address = server.address();
+      assert.ok(address && typeof address !== 'string');
+      const request = httpGet({ host: '127.0.0.1', port: address.port, path: '/stream' });
+      requests.push(request);
+      request.setTimeout(8_000, () => request.destroy(new Error(`${formatCase.format} cycle ${cycle} request timed out`)));
+      const response = await new Promise<IncomingMessage>((resolve, reject) => {
+        request.once('response', resolve);
+        request.once('error', reject);
+      });
+      responses.push(response);
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.headers['content-type'], formatCase.contentType);
+
+      let received = 0;
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`${formatCase.format} cycle ${cycle} received no audio`)), 10_000);
+        response.on('data', (chunk: Buffer) => {
+          received += chunk.length;
+          if (received >= formatCase.minimumBytes) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+        response.once('error', (error) => {
+          clearTimeout(timer);
+          reject(error);
+        });
+        response.once('close', () => {
+          if (received < formatCase.minimumBytes) {
+            clearTimeout(timer);
+            reject(new Error(`${formatCase.format} cycle ${cycle} closed before audio arrived`));
+          }
+        });
+      });
+      assert.ok(received >= formatCase.minimumBytes);
+      return { request, response, received };
+    };
+
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const initialTickCount = pipeline.getOperationalStatus().scheduler.tickCount;
+
+      for (let cycle = 1; cycle <= 3; cycle += 1) {
+        const active = await connectAndReceiveAudio(cycle);
+        assert.equal(pipeline.getTelemetryMap().witchhouse.activeHttpListeners, 1);
+        active.request.destroy();
+        active.response.destroy();
+
+        const closeDeadline = Date.now() + 4_000;
+        while (pipeline.getTelemetryMap().witchhouse.activeHttpListeners !== 0 && Date.now() < closeDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        assert.equal(
+          pipeline.getTelemetryMap().witchhouse.activeHttpListeners,
+          0,
+          `${formatCase.format} listener ${cycle} must be removed before reconnect`,
+        );
+      }
+
+      const final = await connectAndReceiveAudio(4);
+      assert.ok(final.received >= formatCase.minimumBytes);
+      const telemetry = pipeline.getTelemetryMap().witchhouse;
+      assert.equal(telemetry.activeHttpListeners, 1);
+      if (formatCase.format === 'mp3') assert.equal(telemetry.mp3EncoderActive, true);
+      else assert.equal(telemetry.oggEncoderActive, true);
+      assert.ok(
+        pipeline.getOperationalStatus().scheduler.tickCount > initialTickCount,
+        'station scheduler must continue advancing across listener churn',
+      );
+    } finally {
+      for (const request of requests) request.destroy();
+      for (const response of responses) response.destroy();
+      const cleanupDeadline = Date.now() + 4_000;
+      while (pipeline.getTelemetryMap().witchhouse.activeHttpListeners > 0 && Date.now() < cleanupDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      pipeline.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+}
