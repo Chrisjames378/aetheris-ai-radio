@@ -78,7 +78,7 @@ export function createBroadcastUploadRouter(options: BroadcastUploadRouteOptions
         if (error instanceof BroadcastIngestError) {
           const status = error.code === 'UNAUTHORIZED' ? 403 :
             error.code === 'INVALID_INPUT' || error.code === 'UNSUPPORTED_AUDIO' ? 400 :
-            error.code === 'STORAGE_FAILED' || error.code === 'QUEUE_FAILED' ? 503 : 500;
+            error.code === 'STORAGE_FAILED' || error.code === 'QUEUE_FAILED' || error.code === 'AUTHORIZATION_UNAVAILABLE' ? 503 : 500;
           res.status(status).json({ error: error.message, code: error.code });
           return;
         }
