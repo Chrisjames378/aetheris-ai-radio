@@ -107,3 +107,57 @@ test('upload route rejects unconfirmed rights and unauthorized station access', 
     assert.equal(fixture.queued, 0);
   });
 });
+
+
+test('upload route rejects an invalid Firebase bearer token', async () => {
+  const fixture = route();
+  await withServer(fixture.router, async (origin) => {
+    const response = await fetch(`${origin}/upload/station-01/track-01`, {
+      method: 'POST',
+      headers: { ...metadata, authorization: 'Bearer invalid-token' },
+      body: requestBody(fixture.bytes),
+    });
+    assert.equal(response.status, 401);
+    assert.equal(fixture.queued, 0);
+  });
+});
+
+test('upload route rejects unsupported content types before ingest', async () => {
+  const fixture = route();
+  await withServer(fixture.router, async (origin) => {
+    const response = await fetch(`${origin}/upload/station-01/track-01`, {
+      method: 'POST',
+      headers: { ...metadata, authorization: 'Bearer valid-test-token', 'content-type': 'application/octet-stream' },
+      body: requestBody(fixture.bytes),
+    });
+    assert.equal(response.status, 415);
+    assert.equal(fixture.queued, 0);
+  });
+});
+
+test('upload route enforces the 25 MiB HTTP body limit', async () => {
+  const fixture = route();
+  const oversized = new Uint8Array(25 * 1024 * 1024 + 1);
+  await withServer(fixture.router, async (origin) => {
+    const response = await fetch(`${origin}/upload/station-01/track-01`, {
+      method: 'POST',
+      headers: { ...metadata, authorization: 'Bearer valid-test-token' },
+      body: oversized,
+    });
+    assert.equal(response.status, 413);
+    assert.equal(fixture.queued, 0);
+  });
+});
+
+test('a different authenticated user cannot publish to another user station', async () => {
+  const fixture = route();
+  await withServer(fixture.router, async (origin) => {
+    const response = await fetch(`${origin}/upload/station-01/track-01`, {
+      method: 'POST',
+      headers: { ...metadata, authorization: 'Bearer other-user-token' },
+      body: requestBody(fixture.bytes),
+    });
+    assert.equal(response.status, 401);
+    assert.equal(fixture.queued, 0);
+  });
+});
