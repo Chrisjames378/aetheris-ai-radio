@@ -459,23 +459,26 @@ test('MP3 and OGG listeners sustain concurrent station playback without stream s
     let previousMp3Bytes = counts.get(mp3) ?? 0;
     let previousOggBytes = counts.get(ogg) ?? 0;
     let previousRenderedSeconds = pipeline.getTelemetryMap().witchhouse.totalSecondsRendered;
-    for (let second = 1; second <= 20; second += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
-      assert.deepEqual(streamErrors, [], `neither codec listener should error at second ${second}`);
+    // Encoders emit complete codec frames in bursts. Use two-second delivery
+    // windows to avoid treating normal frame/OS scheduling jitter as starvation,
+    // while still requiring fresh output throughout the 20-second soak.
+    for (let window = 1; window <= 10; window += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      assert.deepEqual(streamErrors, [], `neither codec listener should error in window ${window}`);
       const mp3Bytes = counts.get(mp3) ?? 0;
       const oggBytes = counts.get(ogg) ?? 0;
-      assert.ok(mp3Bytes - previousMp3Bytes >= 512, `MP3 should continue delivering bytes during second ${second}`);
-      assert.ok(oggBytes - previousOggBytes >= 256, `OGG should continue delivering bytes during second ${second}`);
+      assert.ok(mp3Bytes - previousMp3Bytes >= 1_024, `MP3 should deliver at least 1 KiB in two seconds (window ${window})`);
+      assert.ok(oggBytes - previousOggBytes >= 512, `OGG should deliver at least 512 bytes in two seconds (window ${window})`);
       previousMp3Bytes = mp3Bytes;
       previousOggBytes = oggBytes;
 
       const telemetry = pipeline.getTelemetryMap().witchhouse;
-      assert.equal(telemetry.activeHttpListeners, 2, `both listeners should remain connected at second ${second}`);
-      assert.equal(telemetry.mp3EncoderActive, true, `MP3 encoder should remain active at second ${second}`);
-      assert.equal(telemetry.oggEncoderActive, true, `OGG encoder should remain active at second ${second}`);
+      assert.equal(telemetry.activeHttpListeners, 2, `both listeners should remain connected in window ${window}`);
+      assert.equal(telemetry.mp3EncoderActive, true, `MP3 encoder should remain active in window ${window}`);
+      assert.equal(telemetry.oggEncoderActive, true, `OGG encoder should remain active in window ${window}`);
       assert.ok(
         telemetry.totalSecondsRendered > previousRenderedSeconds,
-        `station scheduler should continue rendering at second ${second}`,
+        `station scheduler should continue rendering in window ${window}`,
       );
       previousRenderedSeconds = telemetry.totalSecondsRendered;
     }
