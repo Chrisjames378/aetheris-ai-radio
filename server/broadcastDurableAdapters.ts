@@ -96,6 +96,7 @@ async function writeAtomic(target: string, bytes: Uint8Array | string): Promise<
   }
 }
 async function withFileLock<T>(lockPath: string, action: () => Promise<T>): Promise<T> {
+  const lockToken = randomUUID();
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   for (let attempt = 0; attempt < LOCK_RETRIES; attempt++) {
     try {
@@ -109,12 +110,19 @@ async function withFileLock<T>(lockPath: string, action: () => Promise<T>): Prom
   }
   if (!handle) throw new Error('Broadcast queue is busy; retry later.');
   try {
-    await handle.writeFile(JSON.stringify({ pid: process.pid, acquiredAt: new Date().toISOString() }));
+    await handle.writeFile(JSON.stringify({ pid: process.pid, token: lockToken, acquiredAt: new Date().toISOString() }));
     await handle.sync();
     return await action();
   } finally {
     await handle.close();
-    await rm(lockPath, { force: true });
+    // Remove only our own lock: never unlink a replacement acquired after a
+    // recovery or filesystem race.
+    try {
+      const current = JSON.parse(await readFile(lockPath, 'utf8')) as { token?: unknown };
+      if (current.token === lockToken) await rm(lockPath, { force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    }
   }
 }
 
