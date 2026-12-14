@@ -215,3 +215,18 @@ test('queue preserves distinct concurrent enqueues and grants each item once', a
     assert.ok(claimed.every((record) => record.status === 'playing' && record.attempts === 1));
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('queue recovers a sufficiently old malformed lock left by a crashed writer', async () => {
+  const root = await fixture();
+  try {
+    const queue = new FileBroadcastStationQueue(root);
+    await queue.initialize();
+    const item = asset(new Uint8Array([7, 4, 1]));
+    const lockPath = path.join(root, 'queues', `${item.stationId}.json.lock`);
+    await writeFile(lockPath, '{malformed lock metadata');
+    await utimes(lockPath, new Date(0), new Date(0));
+    await queue.enqueue(item.stationId, item, item.idempotencyKey);
+    assert.equal((await queue.list(item.stationId)).length, 1);
+    await assert.rejects(() => readFile(lockPath, 'utf8'), { code: 'ENOENT' });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
