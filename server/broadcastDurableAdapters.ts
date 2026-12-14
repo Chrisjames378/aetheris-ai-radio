@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, readdir, rename, rm } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { BroadcastAssetStore, BroadcastMasterAsset, BroadcastStationQueue } from './broadcastLibraryIngest.ts';
 
@@ -49,6 +49,26 @@ function validateQueueRecords(value: unknown, stationId: string): DurableBroadca
 }
 const LOCK_RETRIES = 80;
 const LOCK_RETRY_MS = 25;
+const STALE_LOCK_AGE_MS = 5 * 60_000;
+
+async function removeAbandonedLock(lockPath: string): Promise<void> {
+  try {
+    const info = await stat(lockPath);
+    if (Date.now() - info.mtimeMs < STALE_LOCK_AGE_MS) return;
+    let pid: unknown;
+    try { pid = (JSON.parse(await readFile(lockPath, 'utf8')) as { pid?: unknown }).pid; }
+    catch { pid = undefined; }
+    if (Number.isSafeInteger(pid) && (pid as number) > 0) {
+      try { process.kill(pid as number, 0); return; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return;
+      }
+    }
+    await rm(lockPath, { force: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
 
 function assertSafeId(value: string, label: string): void {
   if (!SAFE_ID.test(value)) throw new Error(`Invalid ${label}.`);
@@ -83,6 +103,7 @@ async function withFileLock<T>(lockPath: string, action: () => Promise<T>): Prom
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      await removeAbandonedLock(lockPath);
       await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
     }
   }
