@@ -402,7 +402,7 @@ for (const codecCase of [
 
 test('MP3 and OGG listeners sustain concurrent station playback without stream starvation', {
   skip: !ffmpegAvailableForStreamTests,
-  timeout: 45_000,
+  timeout: 65_000,
 }, async () => {
   const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
   const app = express();
@@ -452,9 +452,27 @@ test('MP3 and OGG listeners sustain concurrent station playback without stream s
       response.on('error', (error) => streamErrors.push(error));
     }
 
-    // Allow FFmpeg's MP3/Opus encoders to complete their initial codec/header
-    // buffering before measuring steady-state delivery. The 20 measured seconds
-    // below remain strict: each codec must deliver fresh bytes every second.
+    // Do not start the steady-state soak clock until both independent FFmpeg
+    // encoders have actually produced listener-visible frames. Process-active
+    // telemetry alone is not proof of output; startup/pre-roll buffering can
+    // legitimately take longer when both codecs initialize concurrently.
+    await new Promise<void>((resolve, reject) => {
+      const deadline = setTimeout(() => {
+        reject(new Error(
+          `Both encoders must produce startup audio within 12 seconds; MP3=${counts.get(mp3) ?? 0} bytes, OGG=${counts.get(ogg) ?? 0} bytes; telemetry=${JSON.stringify(pipeline.getTelemetryMap().witchhouse)}`,
+        ));
+      }, 12_000);
+      const checkStartup = () => {
+        if ((counts.get(mp3) ?? 0) >= 1_024 && (counts.get(ogg) ?? 0) >= 512) {
+          clearTimeout(deadline);
+          resolve();
+        }
+      };
+      mp3.on('data', checkStartup);
+      ogg.on('data', checkStartup);
+      checkStartup();
+    });
+    // Give both codecs a short settling interval after their first output.
     await new Promise((resolve) => setTimeout(resolve, 2_000));
     let previousMp3Bytes = counts.get(mp3) ?? 0;
     let previousOggBytes = counts.get(ogg) ?? 0;
