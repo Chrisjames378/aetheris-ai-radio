@@ -158,7 +158,7 @@ test('a different authenticated user cannot publish to another user station', as
       headers: { ...metadata, authorization: 'Bearer other-user-token' },
       body: requestBody(fixture.bytes),
     });
-    assert.equal(response.status, 401);
+    assert.equal(response.status, 403);
     assert.equal(fixture.queued, 0);
   });
 });
