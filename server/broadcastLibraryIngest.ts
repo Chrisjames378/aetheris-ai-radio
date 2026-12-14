@@ -65,7 +65,7 @@ export interface BroadcastIngestDependencies {
 export class BroadcastIngestError extends Error {
   constructor(
     message: string,
-    public readonly code: 'INVALID_INPUT' | 'UNAUTHORIZED' | 'UNSUPPORTED_AUDIO' | 'STORAGE_FAILED' | 'QUEUE_FAILED',
+    public readonly code: 'INVALID_INPUT' | 'UNAUTHORIZED' | 'AUTHORIZATION_UNAVAILABLE' | 'UNSUPPORTED_AUDIO' | 'STORAGE_FAILED' | 'QUEUE_FAILED',
   ) {
     super(message);
     this.name = 'BroadcastIngestError';
