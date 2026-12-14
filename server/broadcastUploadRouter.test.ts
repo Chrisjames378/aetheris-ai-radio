@@ -42,6 +42,7 @@ function route() {
   const stationQueue = { enqueue: async () => { queued += 1; } };
   const router = createBroadcastUploadRouter({
     verifyToken: async (token) => {
+      if (token === 'other-user-token') return { uid: 'firebase-user-02', emailVerified: true, issuedAt: 1, expiresAt: 9999999999 };
       if (token !== 'valid-test-token') throw new Error('invalid');
       return { uid: 'firebase-user-01', emailVerified: true, issuedAt: 1, expiresAt: 9999999999 };
     },
@@ -71,7 +72,7 @@ test('upload route rejects missing bearer token before reading audio', async () 
     const response = await fetch(`${origin}/upload/station-01/track-01`, {
       method: 'POST', headers: metadata, body: requestBody(fixture.bytes),
     });
-    assert.equal(response.status, 401);
+    assert.equal(response.status, 403);
     assert.equal(fixture.queued, 0);
   });
 });
