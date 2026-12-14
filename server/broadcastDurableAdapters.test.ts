@@ -181,3 +181,18 @@ test('queue recovers an abandoned lock left by a crashed writer', async () => {
     assert.equal((await queue.list(item.stationId)).length, 1);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+
+test('queue never steals a stale-looking lock owned by a live process', async () => {
+  const root = await fixture();
+  try {
+    const queue = new FileBroadcastStationQueue(root);
+    await queue.initialize();
+    const item = asset(new Uint8Array([1, 3, 5]));
+    const lockPath = path.join(root, 'queues', `${item.stationId}.json.lock`);
+    await writeFile(lockPath, JSON.stringify({ pid: process.pid, acquiredAt: new Date(0).toISOString() }));
+    await utimes(lockPath, new Date(0), new Date(0));
+    await assert.rejects(() => queue.enqueue(item.stationId, item, item.idempotencyKey), /busy/);
+    assert.equal(JSON.parse(await readFile(lockPath, 'utf8')).pid, process.pid);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
