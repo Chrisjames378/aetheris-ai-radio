@@ -83,6 +83,15 @@ test('ingests a WAV master after station authorization and explicit rights confi
   assert.deepEqual(harness.queued, ['asset-fixed-id']);
 });
 
+test('fails closed when station authorization is unavailable', async () => {
+  const harness = dependencies();
+  const deps = { ...harness.deps, authorize: async () => { throw new Error('ACL database unavailable'); } };
+  await assert.rejects(() => ingestBroadcastMaster(input(), deps), (error: unknown) =>
+    error instanceof BroadcastIngestError && error.code === 'AUTHORIZATION_UNAVAILABLE');
+  assert.deepEqual(harness.stored, []);
+  assert.deepEqual(harness.queued, []);
+});
+
 test('rejects unauthorized station publication before storage', async () => {
   const harness = dependencies({ authorized: false });
   await assert.rejects(() => ingestBroadcastMaster(input(), harness.deps), (error: unknown) =>
