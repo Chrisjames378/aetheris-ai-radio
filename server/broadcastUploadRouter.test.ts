@@ -26,7 +26,7 @@ async function withServer(handler: RequestHandler, run: (origin: string) => Prom
   try { await run(`http://127.0.0.1:${address.port}`); }
   finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
 }
-function route() {
+function route(authorize?: (actorId: string, stationId: string) => Promise<boolean>) {
   const bytes = wav();
   const digest = createHash('sha256').update(bytes).digest('hex');
   let storedOwner = '';
@@ -47,7 +47,7 @@ function route() {
       return { uid: 'firebase-user-01', emailVerified: true, issuedAt: 1, expiresAt: 9999999999 };
     },
     dependencies: {
-      authorize: async (actorId, stationId) => actorId === 'firebase-user-01' && stationId === 'station-01',
+      authorize: authorize ?? (async (actorId, stationId) => actorId === 'firebase-user-01' && stationId === 'station-01'),
       store: assetStore,
       stationQueue,
       now: () => new Date('2026-12-13T00:00:00.000Z'),
@@ -109,6 +109,20 @@ test('upload route rejects unconfirmed rights and unauthorized station access', 
   });
 });
 
+
+test('upload route returns service unavailable when station authorization is offline', async () => {
+  const fixture = route(async () => { throw new Error('ACL database unavailable'); });
+  await withServer(fixture.router, async (origin) => {
+    const response = await fetch(`${origin}/upload/station-01/track-01`, {
+      method: 'POST',
+      headers: { ...metadata, authorization: 'Bearer valid-test-token' },
+      body: requestBody(fixture.bytes),
+    });
+    assert.equal(response.status, 503);
+    assert.equal(fixture.queued, 0);
+    assert.equal(fixture.storedOwner, '');
+  });
+});
 
 test('upload route rejects an invalid Firebase bearer token', async () => {
   const fixture = route();
