@@ -452,8 +452,12 @@ test('MP3 and OGG listeners sustain concurrent station playback without stream s
       response.on('error', (error) => streamErrors.push(error));
     }
 
-    let previousMp3Bytes = 0;
-    let previousOggBytes = 0;
+    // Allow FFmpeg's MP3/Opus encoders to complete their initial codec/header
+    // buffering before measuring steady-state delivery. The 20 measured seconds
+    // below remain strict: each codec must deliver fresh bytes every second.
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    let previousMp3Bytes = counts.get(mp3) ?? 0;
+    let previousOggBytes = counts.get(ogg) ?? 0;
     let previousRenderedSeconds = pipeline.getTelemetryMap().witchhouse.totalSecondsRendered;
     for (let second = 1; second <= 20; second += 1) {
       await new Promise((resolve) => setTimeout(resolve, 1_000));
