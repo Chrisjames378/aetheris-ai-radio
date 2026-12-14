@@ -72,7 +72,7 @@ test('upload route rejects missing bearer token before reading audio', async () 
     const response = await fetch(`${origin}/upload/station-01/track-01`, {
       method: 'POST', headers: metadata, body: requestBody(fixture.bytes),
     });
-    assert.equal(response.status, 403);
+    assert.equal(response.status, 401);
     assert.equal(fixture.queued, 0);
   });
 });
