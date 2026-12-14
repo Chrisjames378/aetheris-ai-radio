@@ -130,7 +130,13 @@ export async function ingestBroadcastMaster(
   }
 
   const format = detectAudioFormat(input.bytes, input.mimeType);
-  if (!(await dependencies.authorize(actorId, stationId))) {
+  let authorized: boolean;
+  try {
+    authorized = await dependencies.authorize(actorId, stationId);
+  } catch {
+    throw new BroadcastIngestError('Station authorization is temporarily unavailable; no audio was stored or queued.', 'AUTHORIZATION_UNAVAILABLE');
+  }
+  if (!authorized) {
     throw new BroadcastIngestError('Actor is not authorized to publish to this station.', 'UNAUTHORIZED');
   }
 
