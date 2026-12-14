@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile, utimes } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -164,5 +164,20 @@ test('asset store rejects tampered manifest ownership, rights and metadata', asy
     manifest.durationSeconds = 301;
     await writeFile(manifestPath, JSON.stringify(manifest));
     await assert.rejects(() => store.getAsset(item.ownerId, item.stationId, item.assetId), /manifest failed validation/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+
+test('queue recovers an abandoned lock left by a crashed writer', async () => {
+  const root = await fixture();
+  try {
+    const queue = new FileBroadcastStationQueue(root);
+    await queue.initialize();
+    const item = asset(new Uint8Array([2, 4, 6]));
+    const lockPath = path.join(root, 'queues', `${item.stationId}.json.lock`);
+    await writeFile(lockPath, JSON.stringify({ pid: 99999999, acquiredAt: new Date(0).toISOString() }));
+    await utimes(lockPath, new Date(0), new Date(0));
+    await queue.enqueue(item.stationId, item, item.idempotencyKey);
+    assert.equal((await queue.list(item.stationId)).length, 1);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
