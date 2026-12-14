@@ -196,3 +196,22 @@ test('queue never steals a stale-looking lock owned by a live process', async ()
     assert.equal(JSON.parse(await readFile(lockPath, 'utf8')).pid, process.pid);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+
+test('queue preserves distinct concurrent enqueues and grants each item once', async () => {
+  const root = await fixture();
+  try {
+    const queue = new FileBroadcastStationQueue(root);
+    await queue.initialize();
+    const items = Array.from({ length: 24 }, (_, index) => asset(new Uint8Array([index + 1, 90, 180])));
+    await Promise.all(items.map((item) => queue.enqueue(item.stationId, item, item.idempotencyKey)));
+    const records = await queue.list('station_01');
+    assert.equal(records.length, items.length);
+    assert.equal(new Set(records.map((record) => record.assetId)).size, items.length);
+    const claims = await Promise.all(items.map(() => queue.claimNext('station_01')));
+    const claimed = claims.filter((record): record is NonNullable<typeof record> => record !== null);
+    assert.equal(claimed.length, items.length);
+    assert.equal(new Set(claimed.map((record) => record.queueId)).size, items.length);
+    assert.ok(claimed.every((record) => record.status === 'playing' && record.attempts === 1));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
