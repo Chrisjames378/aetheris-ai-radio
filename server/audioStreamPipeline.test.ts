@@ -402,7 +402,7 @@ for (const codecCase of [
 
 test('MP3 and OGG listeners sustain concurrent station playback without stream starvation', {
   skip: !ffmpegAvailableForStreamTests,
-  timeout: 25_000,
+  timeout: 45_000,
 }, async () => {
   const pipeline = new AudioStreamPipeline(INITIAL_PATCHES);
   const app = express();
@@ -452,16 +452,36 @@ test('MP3 and OGG listeners sustain concurrent station playback without stream s
       response.on('error', (error) => streamErrors.push(error));
     }
 
-    await new Promise((resolve) => setTimeout(resolve, 5_000));
-    assert.deepEqual(streamErrors, [], 'neither codec listener should error during the soak window');
+    let previousMp3Bytes = 0;
+    let previousOggBytes = 0;
+    let previousRenderedSeconds = pipeline.getTelemetryMap().witchhouse.totalSecondsRendered;
+    for (let second = 1; second <= 20; second += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      assert.deepEqual(streamErrors, [], `neither codec listener should error at second ${second}`);
+      const mp3Bytes = counts.get(mp3) ?? 0;
+      const oggBytes = counts.get(ogg) ?? 0;
+      assert.ok(mp3Bytes - previousMp3Bytes >= 512, `MP3 should continue delivering bytes during second ${second}`);
+      assert.ok(oggBytes - previousOggBytes >= 256, `OGG should continue delivering bytes during second ${second}`);
+      previousMp3Bytes = mp3Bytes;
+      previousOggBytes = oggBytes;
+
+      const telemetry = pipeline.getTelemetryMap().witchhouse;
+      assert.equal(telemetry.activeHttpListeners, 2, `both listeners should remain connected at second ${second}`);
+      assert.equal(telemetry.mp3EncoderActive, true, `MP3 encoder should remain active at second ${second}`);
+      assert.equal(telemetry.oggEncoderActive, true, `OGG encoder should remain active at second ${second}`);
+      assert.ok(
+        telemetry.totalSecondsRendered > previousRenderedSeconds,
+        `station scheduler should continue rendering at second ${second}`,
+      );
+      previousRenderedSeconds = telemetry.totalSecondsRendered;
+    }
+
     assert.ok((counts.get(mp3) ?? 0) >= 8_000, 'MP3 listener should receive sustained encoded audio');
     assert.ok((counts.get(ogg) ?? 0) >= 4_000, 'OGG listener should receive sustained encoded audio');
-
-    const telemetry = pipeline.getTelemetryMap().witchhouse;
-    assert.equal(telemetry.activeHttpListeners, 2);
-    assert.equal(telemetry.mp3EncoderActive, true);
-    assert.equal(telemetry.oggEncoderActive, true);
-    assert.ok(telemetry.totalSecondsRendered >= 4, 'station scheduler should keep rendering during playback');
+    assert.ok(
+      previousRenderedSeconds >= 20,
+      'station scheduler should render throughout the full 20-second playback window',
+    );
   } finally {
     for (const request of clients) request.destroy();
     for (const response of responses) response.destroy();
