@@ -467,8 +467,14 @@ test('MP3 and OGG listeners sustain concurrent station playback without stream s
       assert.deepEqual(streamErrors, [], `neither codec listener should error in window ${window}`);
       const mp3Bytes = counts.get(mp3) ?? 0;
       const oggBytes = counts.get(ogg) ?? 0;
-      assert.ok(mp3Bytes - previousMp3Bytes >= 1_024, `MP3 should deliver at least 1 KiB in two seconds (window ${window})`);
-      assert.ok(oggBytes - previousOggBytes >= 512, `OGG should deliver at least 512 bytes in two seconds (window ${window})`);
+      assert.ok(
+        mp3Bytes - previousMp3Bytes >= 1_024,
+        `MP3 should deliver at least 1 KiB in two seconds (window ${window}); received ${mp3Bytes - previousMp3Bytes} bytes; telemetry=${JSON.stringify(pipeline.getTelemetryMap().witchhouse)}`,
+      );
+      assert.ok(
+        oggBytes - previousOggBytes >= 512,
+        `OGG should deliver at least 512 bytes in two seconds (window ${window}); received ${oggBytes - previousOggBytes} bytes; telemetry=${JSON.stringify(pipeline.getTelemetryMap().witchhouse)}`,
+      );
       previousMp3Bytes = mp3Bytes;
       previousOggBytes = oggBytes;
 
