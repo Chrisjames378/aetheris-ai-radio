@@ -146,14 +146,16 @@ export function LiveStreamEndpointPanel({
       // Older mobile browsers can play the HTML audio element without Web Audio.
       // Keep direct playback available when an analyser context is not supported.
       if (!AudioCtx) return null;
-      const ctx = new AudioCtx();
       // Resume before creating MediaElementAudioSourceNode. Once that node is
       // created, the element is permanently routed through Web Audio and a
       // suspended context can mute otherwise-working native HTML audio.
+      let ctx: AudioContext;
       try {
+        ctx = new AudioCtx();
         if (ctx.state === 'suspended') await ctx.resume();
       } catch {
-        await ctx.close().catch(() => {});
+        // Context construction/resume failed before the media element was
+        // routed, so leave it untouched and let native HTML audio play.
         return null;
       }
       const analyser = ctx.createAnalyser();
