@@ -26,9 +26,10 @@ const defaultWait = (ms: number) => new Promise<void>((resolve) => setTimeout(re
 
 /**
  * Single-station queue consumer. Run one worker per station per mounted
- * persistent volume. The 8-minute lease covers the five-minute ingest limit,
- * decoder budget and full playback; a DB-backed lease renewal is required if
- * this worker is adapted to longer tracks or multi-host deployments.
+ * persistent volume. The 8-minute lease is sized to exceed the decoder's
+ * 45-second timeout plus the worker's 6-minute drain ceiling. Ownership is
+ * rechecked throughout handoff; longer playback or multi-host use requires
+ * durable lease renewal rather than extending this local timer.
  */
 export class BroadcastPlaybackWorker {
   private readonly decode: NonNullable<BroadcastPlaybackWorkerDependencies['decode']>;
