@@ -151,6 +151,7 @@ test('stored approved master flows through playback worker into a live WAV liste
     createdAt: new Date(0).toISOString(),
     updatedAt: new Date(0).toISOString(),
     leaseExpiresAt: new Date(Date.now() + 480_000).toISOString(),
+    leaseToken: '123e4567-e89b-42d3-a456-426614174000',
   };
   let completed = 0;
   let failed = 0;
