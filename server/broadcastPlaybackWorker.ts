@@ -75,7 +75,7 @@ export class BroadcastPlaybackWorker {
         if (this.now() >= deadline) throw new Error('Station playback did not drain before its safety deadline.');
         await this.wait(250);
       }
-      await this.deps.queue.complete(stationId, claimed.queueId);
+      await this.deps.queue.complete(stationId, claimed.queueId, claimed.leaseToken!);
       return { status: 'played', queueId: claimed.queueId, assetId: claimed.assetId, decodedBytes: pcm.byteLength };
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Unknown playback failure';
@@ -88,7 +88,7 @@ export class BroadcastPlaybackWorker {
         }
       }
       try {
-        await this.deps.queue.fail(stationId, claimed.queueId, 3);
+        await this.deps.queue.fail(stationId, claimed.queueId, claimed.leaseToken!, 3);
       } catch (queueError) {
         recoveryErrors.push(`durable retry scheduling failed: ${queueError instanceof Error ? queueError.message : 'unknown queue error'}`);
       }
