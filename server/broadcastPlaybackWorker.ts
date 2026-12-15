@@ -76,16 +76,20 @@ export class BroadcastPlaybackWorker {
       if (!Buffer.isBuffer(pcm) || pcm.byteLength === 0 || pcm.byteLength % 4 !== 0 || pcm.byteLength > 44_100 * 4 * 300) {
         throw new Error('Decoded broadcast audio is not valid bounded stereo PCM.');
       }
-      // Decoding can take time. Recheck ownership immediately before audio becomes audible.\n      assertLeaseActive();\n      if (!this.deps.pipeline.enqueueMusicPcm(stationId, pcm)) {
+      // Decoding can take time. Recheck ownership immediately before audio becomes audible.
+      assertLeaseActive();
+      if (!this.deps.pipeline.enqueueMusicPcm(stationId, pcm)) {
         throw new Error('Station music queue is full or rejected decoded PCM.');
       }
       audioQueued = true;
       const deadline = this.now() + this.playbackTimeoutMs;
       while (!this.deps.pipeline.isMusicQueueIdle(stationId)) {
+        assertLeaseActive();
         if (this.now() >= deadline) throw new Error('Station playback did not drain before its safety deadline.');
         await this.wait(250);
       }
-      assertLeaseActive();\n      await this.deps.queue.complete(stationId, claimed.queueId, claimed.leaseToken!);
+      assertLeaseActive();
+      await this.deps.queue.complete(stationId, claimed.queueId, claimed.leaseToken!);
       return { status: 'played', queueId: claimed.queueId, assetId: claimed.assetId, decodedBytes: pcm.byteLength };
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Unknown playback failure';
