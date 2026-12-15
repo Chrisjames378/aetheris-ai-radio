@@ -97,3 +97,24 @@ Redeploy the Vercel frontend after setting them. The Fly service must have `FRON
 - Monitor CPU and memory during all four stations' simultaneous encoding. Increase VM memory/CPU if sustained load or out-of-memory restarts occur.
 - The Gemini API key is optional for basic synthesized audio; it is required for Gemini-powered host/orchestration calls.
 - Never share secrets in issue comments, logs, or source control.
+
+## Durable uploaded-track broadcasting — separate release gate
+
+The continuously generated station streams above are independent of the authenticated uploaded-track library. A successful `/api/stream/:stationId.mp3` response does **not** prove that uploaded masters are being ingested, queued, decoded or broadcast.
+
+The durable uploaded-track runtime is intentionally opt-in. The default server bootstrap calls `createApp({ withWebSocket: true })` without a `broadcastPlayback` service, and therefore does not mount `/api/broadcast/library` or start durable playback workers. The health response exposes this distinction through:
+
+- `durableBroadcastPlayback: false`
+- `broadcastPlaybackMode: "not-configured"`
+
+Do not change those values manually or treat them as deployment switches. Enabling the feature requires a reviewed server bootstrap that composes `createBroadcastRuntime` with all of the following real dependencies:
+
+1. An absolute, mounted, persistent **encrypted single-writer** data directory. Do not point the file adapters at the container's ephemeral filesystem or share them between multiple writer Machines.
+2. An explicit Firebase project ID and production Firebase ID-token verification configuration.
+3. A tenant-aware station authorization callback that checks the verified UID against the station's durable ownership/ACL records. Never replace it with an allow-all callback.
+4. The actual station audio pipeline used by the listener endpoints, so worker output reaches the same station mixer.
+5. A lifecycle hand-off to `createApp({ broadcastUpload: runtime.upload, broadcastPlayback: runtime.playbackService })`, including graceful shutdown.
+
+Before enabling this in a live environment, add and pass a bootstrap-level integration test that proves: unauthenticated upload is rejected; a user cannot publish to another tenant's station; accepted bytes are persisted and queued; the worker decodes and enqueues PCM into the listener pipeline; and shutdown drains workers safely. Verify the health fields change only when the service is actually injected. Do not create a Fly volume, deploy, or incur infrastructure charges without explicit owner approval.
+
+Until those gates are satisfied, use the existing live synthesiser streams only and report durable uploaded-track playback as not configured.
