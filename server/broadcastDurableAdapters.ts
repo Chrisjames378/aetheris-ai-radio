@@ -14,6 +14,7 @@ export interface DurableBroadcastQueueRecord {
   createdAt: string;
   updatedAt: string;
   leaseExpiresAt?: string | null;
+  leaseToken?: string | null;
 }
 
 const SAFE_ID = /^[a-zA-Z0-9_-]{2,128}$/;
@@ -36,7 +37,9 @@ function validateQueueRecords(value: unknown, stationId: string): DurableBroadca
       || typeof record.createdAt !== 'string' || !Number.isFinite(Date.parse(record.createdAt))
       || typeof record.updatedAt !== 'string' || !Number.isFinite(Date.parse(record.updatedAt))
       || (record.leaseExpiresAt !== undefined && record.leaseExpiresAt !== null
-        && (typeof record.leaseExpiresAt !== 'string' || !Number.isFinite(Date.parse(record.leaseExpiresAt))))) {
+        && (typeof record.leaseExpiresAt !== 'string' || !Number.isFinite(Date.parse(record.leaseExpiresAt))))
+      || (record.leaseToken !== undefined && record.leaseToken !== null && (typeof record.leaseToken !== 'string' || !/^[a-f0-9-]{36}$/i.test(record.leaseToken)))
+      || (record.status === 'playing' && (typeof record.leaseToken !== 'string' || !/^[a-f0-9-]{36}$/i.test(record.leaseToken)))) {
       throw new Error('Station queue record failed validation; refusing to mutate queue state.');
     }
     if (queueIds.has(record.queueId) || idempotencyKeys.has(record.idempotencyKey)) {
@@ -309,6 +312,7 @@ export class FileBroadcastStationQueue implements BroadcastStationQueue {
         if (record.status === 'playing' && record.leaseExpiresAt && Date.parse(record.leaseExpiresAt) <= nowMs) {
           record.status = record.attempts >= maxAttempts ? 'failed' : 'queued';
           record.leaseExpiresAt = null;
+          record.leaseToken = null;
           record.updatedAt = now;
         }
       }
@@ -320,35 +324,38 @@ export class FileBroadcastStationQueue implements BroadcastStationQueue {
       next.status = 'playing';
       next.attempts += 1;
       next.leaseExpiresAt = new Date(nowMs + leaseMs).toISOString();
+      next.leaseToken = randomUUID();
       next.updatedAt = now;
       await writeAtomic(file, JSON.stringify(records));
       return { ...next };
     });
   }
-  async complete(stationId: string, queueId: string): Promise<void> {
-    await this.updateClaim(stationId, queueId, 'completed');
+  async complete(stationId: string, queueId: string, leaseToken: string): Promise<void> {
+    await this.updateClaim(stationId, queueId, leaseToken, 'completed');
   }
-  async fail(stationId: string, queueId: string, maxAttempts = 3): Promise<void> {
+  async fail(stationId: string, queueId: string, leaseToken: string, maxAttempts = 3): Promise<void> {
     if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) throw new Error('Queue max attempts must be between 1 and 10.');
     const file = this.queuePath(stationId);
     await withFileLock(`${file}.lock`, async () => {
       const records = await this.readRecords(file);
       const record = records.find((item) => item.queueId === queueId);
-      if (!record || record.status !== 'playing') throw new Error('Only a currently leased queue item can be failed.');
+      if (!record || record.status !== 'playing' || !leaseToken || record.leaseToken !== leaseToken) throw new Error('Queue lease is no longer owned by this worker; failure rejected.');
       record.status = record.attempts >= maxAttempts ? 'failed' : 'queued';
       record.leaseExpiresAt = null;
+      record.leaseToken = null;
       record.updatedAt = new Date().toISOString();
       await writeAtomic(file, JSON.stringify(records));
     });
   }
-  private async updateClaim(stationId: string, queueId: string, status: 'completed'): Promise<void> {
+  private async updateClaim(stationId: string, queueId: string, leaseToken: string, status: 'completed'): Promise<void> {
     const file = this.queuePath(stationId);
     await withFileLock(`${file}.lock`, async () => {
       const records = await this.readRecords(file);
       const record = records.find((item) => item.queueId === queueId);
-      if (!record || record.status !== 'playing') throw new Error('Only a currently leased queue item can be completed.');
+      if (!record || record.status !== 'playing' || !leaseToken || record.leaseToken !== leaseToken) throw new Error('Queue lease is no longer owned by this worker; completion rejected.');
       record.status = status;
       record.leaseExpiresAt = null;
+      record.leaseToken = null;
       record.updatedAt = new Date().toISOString();
       await writeAtomic(file, JSON.stringify(records));
     });
