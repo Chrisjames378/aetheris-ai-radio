@@ -142,7 +142,10 @@ export function LiveStreamEndpointPanel({
 
   const ensureAnalyserConnected = async (el: HTMLAudioElement) => {
     if (!audioCtxRef.current) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      // Older mobile browsers can play the HTML audio element without Web Audio.
+      // Keep direct playback available when an analyser context is not supported.
+      if (!AudioCtx) return null;
       const ctx = new AudioCtx();
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
@@ -183,8 +186,17 @@ export function LiveStreamEndpointPanel({
     try {
       const analyser = await ensureAnalyserConnected(el);
       onStreamStateChange?.(true, analyser);
-    } catch {
-      onStreamStateChange?.(true, null);
+    } catch (err) {
+      // A media element routed through a suspended AudioContext can appear to
+      // play while producing silence. Do not mark that state as live playback.
+      setIsBuffering(false);
+      onStreamStateChange?.(false, null);
+      setStreamError(
+        err instanceof Error
+          ? `Audio output could not be unlocked: ${err.message}. Tap Listen again to retry.`
+          : 'Audio output could not be unlocked. Tap Listen again to retry.'
+      );
+      return;
     }
     setIsStreamPlaying(true);
   };
