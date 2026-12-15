@@ -50,11 +50,16 @@ export class BroadcastPlaybackWorker {
     const claimed = await this.deps.queue.claimNext(stationId, 8 * 60_000, 3);
     if (!claimed) return { status: 'idle' };
     let audioQueued = false;
+    const leaseExpiresAt = typeof claimed.leaseExpiresAt === 'string' ? Date.parse(claimed.leaseExpiresAt) : Number.NaN;
     const leaseIsValid = typeof claimed.leaseToken === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(claimed.leaseToken)
-      && typeof claimed.leaseExpiresAt === 'string' && Number.isFinite(Date.parse(claimed.leaseExpiresAt))
-      && Date.parse(claimed.leaseExpiresAt) > this.now();
+      && Number.isFinite(leaseExpiresAt) && leaseExpiresAt > this.now();
+    const assertLeaseActive = () => {
+      if (!leaseIsValid || this.now() >= leaseExpiresAt) {
+        throw new Error('Playback claim ownership lease expired before the audio handoff completed.');
+      }
+    };
     try {
-      if (!leaseIsValid) throw new Error('Playback claim has no valid, unexpired ownership lease.');
+      assertLeaseActive();
       const stored = await this.deps.store.getAsset(claimed.ownerId, stationId, claimed.assetId);
       if (!stored) throw new Error('Queued broadcast asset is missing.');
       const asset = stored.asset;
@@ -70,7 +75,7 @@ export class BroadcastPlaybackWorker {
       if (!Buffer.isBuffer(pcm) || pcm.byteLength === 0 || pcm.byteLength % 4 !== 0 || pcm.byteLength > 44_100 * 4 * 300) {
         throw new Error('Decoded broadcast audio is not valid bounded stereo PCM.');
       }
-      if (!this.deps.pipeline.enqueueMusicPcm(stationId, pcm)) {
+      // Decoding can take time. Recheck ownership immediately before audio becomes audible.\n      assertLeaseActive();\n      if (!this.deps.pipeline.enqueueMusicPcm(stationId, pcm)) {
         throw new Error('Station music queue is full or rejected decoded PCM.');
       }
       audioQueued = true;
@@ -79,7 +84,7 @@ export class BroadcastPlaybackWorker {
         if (this.now() >= deadline) throw new Error('Station playback did not drain before its safety deadline.');
         await this.wait(250);
       }
-      await this.deps.queue.complete(stationId, claimed.queueId, claimed.leaseToken!);
+      assertLeaseActive();\n      await this.deps.queue.complete(stationId, claimed.queueId, claimed.leaseToken!);
       return { status: 'played', queueId: claimed.queueId, assetId: claimed.assetId, decodedBytes: pcm.byteLength };
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Unknown playback failure';
