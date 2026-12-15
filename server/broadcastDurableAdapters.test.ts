@@ -258,3 +258,29 @@ test('expired lease fencing prevents an old worker completing or failing a recla
     assert.equal((await queue.list(item.stationId))[0].status, 'completed');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+
+test('queue reclaims a legacy playing record that has no lease metadata', async () => {
+  const root = await fixture();
+  try {
+    const queue = new FileBroadcastStationQueue(root);
+    await queue.initialize();
+    const item = asset(new Uint8Array([8, 3, 1]));
+    await queue.enqueue(item.stationId, item, item.idempotencyKey);
+    const first = await queue.claimNext(item.stationId);
+    assert.ok(first?.leaseToken);
+    const file = path.join(root, 'queues', `${item.stationId}.json`);
+    const records = JSON.parse(await readFile(file, 'utf8')) as Array<Record<string, unknown>>;
+    delete records[0].leaseExpiresAt;
+    delete records[0].leaseToken;
+    await writeFile(file, JSON.stringify(records));
+    const recovered = await queue.claimNext(item.stationId);
+    assert.equal(recovered?.queueId, first?.queueId);
+    assert.equal(recovered?.status, 'playing');
+    assert.equal(recovered?.attempts, 2);
+    assert.ok(recovered?.leaseToken);
+    assert.notEqual(recovered?.leaseToken, first?.leaseToken);
+    await assert.rejects(() => queue.complete(item.stationId, first!.queueId, first!.leaseToken!), /lease is no longer owned/);
+    await queue.complete(item.stationId, recovered!.queueId, recovered!.leaseToken!);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
