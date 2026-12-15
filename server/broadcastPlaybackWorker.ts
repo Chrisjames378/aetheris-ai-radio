@@ -50,7 +50,11 @@ export class BroadcastPlaybackWorker {
     const claimed = await this.deps.queue.claimNext(stationId, 8 * 60_000, 3);
     if (!claimed) return { status: 'idle' };
     let audioQueued = false;
+    const leaseIsValid = typeof claimed.leaseToken === 'string' && /^[a-f0-9-]{36}$/i.test(claimed.leaseToken)
+      && typeof claimed.leaseExpiresAt === 'string' && Number.isFinite(Date.parse(claimed.leaseExpiresAt))
+      && Date.parse(claimed.leaseExpiresAt) > this.now();
     try {
+      if (!leaseIsValid) throw new Error('Playback claim has no valid, unexpired ownership lease.');
       const stored = await this.deps.store.getAsset(claimed.ownerId, stationId, claimed.assetId);
       if (!stored) throw new Error('Queued broadcast asset is missing.');
       const asset = stored.asset;
@@ -87,10 +91,14 @@ export class BroadcastPlaybackWorker {
           recoveryErrors.push(`station queue cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : 'unknown cleanup error'}`);
         }
       }
-      try {
-        await this.deps.queue.fail(stationId, claimed.queueId, claimed.leaseToken!, 3);
-      } catch (queueError) {
-        recoveryErrors.push(`durable retry scheduling failed: ${queueError instanceof Error ? queueError.message : 'unknown queue error'}`);
+      if (leaseIsValid) {
+        try {
+          await this.deps.queue.fail(stationId, claimed.queueId, claimed.leaseToken!, 3);
+        } catch (queueError) {
+          recoveryErrors.push(`durable retry scheduling failed: ${queueError instanceof Error ? queueError.message : 'unknown queue error'}`);
+        }
+      } else {
+        recoveryErrors.push('durable retry scheduling skipped because claim ownership could not be verified');
       }
       return {
         status: 'failed', queueId: claimed.queueId, assetId: claimed.assetId,
