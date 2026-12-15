@@ -246,6 +246,8 @@ test('expired lease fencing prevents an old worker completing or failing a recla
     const records = JSON.parse(await readFile(file, 'utf8')) as Array<{ leaseExpiresAt: string }>;
     records[0].leaseExpiresAt = new Date(0).toISOString();
     await writeFile(file, JSON.stringify(records));
+    await assert.rejects(() => queue.complete(item.stationId, first!.queueId, first!.leaseToken!), /lease is no longer owned/);
+    await assert.rejects(() => queue.fail(item.stationId, first!.queueId, first!.leaseToken!, 3), /lease is no longer owned/);
     const second = await queue.claimNext(item.stationId);
     assert.ok(second?.leaseToken);
     assert.notEqual(second?.leaseToken, first?.leaseToken);
