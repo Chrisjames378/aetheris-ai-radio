@@ -30,6 +30,8 @@ import {
 import { SwarmSuperintendent } from './server/swarmSuperintendent.ts';
 import { getAiModelTelemetry } from './server/modelRouter.ts';
 import { createIpRateLimiter } from './server/rateLimit.ts';
+import { createBroadcastUploadRouter, type BroadcastUploadRouteOptions } from './server/broadcastUploadRouter.ts';
+import type { BroadcastPlaybackService } from './server/broadcastPlaybackService.ts';
 import {
   generateLyriaTrack,
   LYRIA_PRICE_USD_PER_TRACK,
@@ -2021,7 +2023,7 @@ class BroadcastEngine {
     }
   }}
 
-export async function createApp(options: { withWebSocket?: boolean } = {}) {
+export async function createApp(options: { withWebSocket?: boolean; broadcastUpload?: BroadcastUploadRouteOptions; broadcastPlayback?: Pick<BroadcastPlaybackService, 'start' | 'stopAndWait'> } = {}) {
   const withWebSocket = options.withWebSocket ?? true;
   const app = express();
   // Fly terminates TLS/proxying in front of this process; use its forwarded client IP for per-client limits.
@@ -2062,6 +2064,12 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     next();
   });
   app.use(express.json({ limit: '2mb' }));
+
+  // The upload API is mounted only when the caller explicitly supplies verified
+  // Firebase auth plus durable station ACL, storage and queue adapters.
+  if (options.broadcastUpload) {
+    app.use('/api/broadcast/library', createBroadcastUploadRouter(options.broadcastUpload));
+  }
 
   // Public AI generation endpoints consume provider quota. Keep generous limits for normal listeners
   // while preventing a single client from exhausting the shared Gemini budget.
@@ -2191,6 +2199,11 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
       ok: true,
       deploymentMode: 'persistent-radio-backend',
       persistentAudio: true,
+      // The live synthesiser stream and durable uploaded-asset playback are
+      // separate capabilities. Report the latter only when its lifecycle
+      // service has actually been injected into this server instance.
+      durableBroadcastPlayback: Boolean(options.broadcastPlayback),
+      broadcastPlaybackMode: options.broadcastPlayback ? 'enabled' : 'not-configured',
       websocketBroadcast: withWebSocket,
       aiProviderRouting: 'task-routed-gemini',
       serverTimeMs,
@@ -2426,10 +2439,12 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
     const host = req.get('host') || `localhost:${PORT}`;
     const origin = `${proto}://${host}`;
     const telemetry = engine.streamPipeline.getTelemetryMap();
+    const pipelineStatus = engine.streamPipeline.getOperationalStatus();
 
     res.json({
       ok: true,
       serverEpochMs: Date.now(),
+      pipeline: pipelineStatus,
       totalHttpListeners: engine.streamPipeline.getTotalHttpListeners(),
       stations: engine.getStationIds().map((genre) => {
         const st = engine.stations[genre];
@@ -2589,19 +2604,31 @@ export async function createApp(options: { withWebSocket?: boolean } = {}) {
   }
 
   if (withWebSocket && server) {
+    // Public library playback remains disabled unless a fully configured service is explicitly injected.
+    await options.broadcastPlayback?.start();
     engine.startAutonomousLoop();
 
     let shuttingDown = false;
-    const shutdown = (signal: NodeJS.Signals) => {
+    const shutdown = async (signal: NodeJS.Signals) => {
       if (shuttingDown) return;
       shuttingDown = true;
-      console.log(`[shutdown] Received ${signal}; draining radio streams and WebSocket clients.`);
+      console.log(`[shutdown] Received ${signal}; draining broadcast workers, radio streams and WebSocket clients.`);
       engine.stopAutonomousLoop();
       const forceCloseTimer = setTimeout(() => {
         wss?.clients.forEach((client) => client.terminate());
         server.closeAllConnections();
       }, 8000);
       forceCloseTimer.unref();
+      try {
+        const drained = await options.broadcastPlayback?.stopAndWait(7000);
+        if (drained === false) {
+          console.error('[shutdown] Broadcast playback did not drain before its deadline.');
+          process.exitCode = 1;
+        }
+      } catch (error) {
+        console.error('[shutdown] Broadcast playback shutdown failed:', error);
+        process.exitCode = 1;
+      }
       server.close((error) => {
         clearTimeout(forceCloseTimer);
         if (error) {

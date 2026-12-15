@@ -19,7 +19,21 @@
     "testAudioCrossfade": "tsx --test tests/audioCrossfade.test.ts",
     "testDjQueue": "tsx --test tests/automaticDjQueue.test.ts",
     "testLocalDjPlayback": "tsx --test tests/localDjPlayback.test.ts",
-    "testAudioMastering": "tsx --test tests/audioMastering.test.ts"
+    "testAudioMastering": "tsx --test tests/audioMastering.test.ts",
+    "testBroadcastReliability": "tsx --test server/broadcastReliability.test.ts",
+    "testBroadcastQueueReplenishment": "tsx --test src/lib/radioQueueReplenishment.test.ts",
+    "testBroadcastLibraryIngest": "tsx --test server/broadcastLibraryIngest.test.ts",
+    "testFirebaseIdToken": "tsx --test server/firebaseIdToken.test.ts",
+    "testFirebaseAuthMiddleware": "tsx --test server/firebaseAuthMiddleware.test.ts",
+    "testBroadcastDurableAdapters": "tsx --test server/broadcastDurableAdapters.test.ts",
+    "testBroadcastUploadRouter": "tsx --test server/broadcastUploadRouter.test.ts",
+    "testAudioAssetDecoder": "tsx --test server/audioAssetDecoder.test.ts",
+    "testBroadcastPlaybackWorker": "tsx --test server/broadcastPlaybackWorker.test.ts",
+    "testBroadcastPlaybackSupervisor": "tsx --test server/broadcastPlaybackSupervisor.test.ts",
+    "testBroadcastPlaybackService": "tsx --test server/broadcastPlaybackService.test.ts",
+    "testAudioStreamPipeline": "tsx --test server/audioStreamPipeline.test.ts",
+    "testAudioEncoderFaultInjection": "tsx --test server/audioEncoderFaultInjection.test.ts",
+    "testBroadcastRuntime": "tsx --test server/broadcastRuntime.test.ts server/broadcastRuntimeIntegration.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

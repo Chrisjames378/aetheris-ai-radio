@@ -2,9 +2,9 @@ name: Aetheris AI Radio CI
 
 on:
   pull_request:
-    branches: [main, fix/live-radio-stream-routing, agent/manus/music-library-backup, feat/creator-producer-library-integration]
+    branches: [main, fix/live-radio-stream-routing, agent/manus/music-library-backup, feat/creator-producer-library-integration, feat/automatic-dj-queue-planner, feat/server-broadcast-reliability-foundation]
   push:
-    branches: [main, fix/live-radio-stream-routing, feat/ai-collective-multi-model-upgrade, integration/ai-radio-mainline, feat/creator-producer-library-integration, feat/automatic-dj-queue-planner]
+    branches: [main, fix/live-radio-stream-routing, feat/ai-collective-multi-model-upgrade, integration/ai-radio-mainline, feat/creator-producer-library-integration, feat/automatic-dj-queue-planner, feat/server-broadcast-reliability-foundation]
 
 permissions:
   contents: read
@@ -31,6 +31,11 @@ jobs:
         with:
           bun-version: latest
 
+      - name: Install FFmpeg for real audio codec integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ffmpeg
+
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
 
@@ -42,6 +47,45 @@ jobs:
 
       - name: AI model router tests
         run: bun run testAI
+
+      - name: Server broadcast reliability tests
+        run: bun run testBroadcastReliability
+
+      - name: Broadcast queue replenishment tests
+        run: bun run testBroadcastQueueReplenishment
+
+      - name: Broadcast library ingest tests
+        run: bun run testBroadcastLibraryIngest
+
+      - name: Broadcast audio decoder safety tests
+        run: bun run testAudioAssetDecoder
+
+      - name: Decoded PCM station mixer integration tests
+        run: bun run testAudioStreamPipeline
+
+      - name: MP3 and OGG encoder fault-injection tests
+        run: bun run testAudioEncoderFaultInjection
+
+      - name: Durable broadcast playback worker tests
+        run: bun run testBroadcastPlaybackWorker
+
+      - name: Broadcast runtime and library-to-listener integration tests
+        run: bun run testBroadcastRuntime
+
+      - name: Broadcast playback supervisor lifecycle tests
+        run: bun run testBroadcastPlaybackSupervisor
+
+      - name: Authenticated broadcast upload route tests
+        run: bun run testBroadcastUploadRouter
+
+      - name: Durable broadcast storage and queue tests
+        run: bun run testBroadcastDurableAdapters
+
+      - name: Firebase ID token verification tests
+        run: bun run testFirebaseIdToken
+
+      - name: Firebase authentication middleware tests
+        run: bun run testFirebaseAuthMiddleware
 
       - name: Producer workflow tests
         run: bun run testProducerWorkflow

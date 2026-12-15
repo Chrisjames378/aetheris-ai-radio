@@ -67,3 +67,29 @@ Test separately and record results:
 ## Release decision
 
 Do not mark OPPO A6x acceptance complete until every relevant test above is performed on the physical device and results are recorded. Any locked-screen or background-audio failure must remain a documented limitation; do not claim reliable background playback based only on desktop CI.
+
+
+### 5. Automatic queue replenishment (opt-in)
+
+1. Prepare at least four additional saved master recordings with status `approved` or `on_air` and usage permission explicitly set to `broadcast` or `commercial`.
+2. Confirm that drafts, stems, personal-only tracks and tracks with unknown permissions are not eligible for automatic append.
+3. In Producer / DJ, enable **Automatically replenish queue** before starting playback. Confirm the setting is disabled while a session is active.
+4. Start a queue with enough eligible tracks to reach the low-water test point. Keep the browser tab visible for this test.
+5. When two tracks remain in the active queue, confirm the status changes to searching and then reports the number of tracks appended.
+6. Listen across the transition from the original queue into the appended batch. Confirm the current session continues without restarting its AudioContext.
+7. Continue until another replenishment cycle is triggered. Confirm recently played and currently queued IDs are not repeated.
+8. Repeat with automatic replenishment switched off. Confirm the prepared queue finishes without fetching or appending more tracks.
+9. Repeat with no eligible tracks remaining. Confirm the UI reports queue exhaustion and does not repeatedly scan or silently loop old music.
+10. Stop playback while a library read is pending (where practical). Confirm the controller is disposed and no late tracks are appended.
+11. Change projects and confirm the old controller and playback session are stopped.
+12. Confirm every automatically appended recording still meets the rights/status filter; local metadata is user-entered and is not independent legal verification.
+
+Pass criteria for this section:
+- Replenishment begins at the configured low-water point and respects the eight-track rolling queue ceiling.
+- Appended tracks use the existing playback session and audible crossfades remain clean.
+- Duplicate/recent tracks are excluded according to the configured history.
+- Disabled mode never performs automatic replenishment.
+- Exhaustion and errors are visible and do not cause rapid retry loops.
+- Stop, project change and workspace close dispose the controller safely.
+
+Automated controller tests cover the deterministic service contract, but they do not replace this physical-device audible continuity test.

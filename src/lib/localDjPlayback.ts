@@ -78,6 +78,41 @@ export function buildLocalDjSchedule(
   });
 }
 
+
+/** Calculate absolute queue offsets for tracks appended after an existing schedule. */
+export function buildLocalDjAppendSchedule(
+  existing: readonly LocalDjScheduleEntry[],
+  tracks: readonly { id: string; durationSeconds: number; gain: number }[],
+  requestedOverlapSeconds = 5,
+): LocalDjScheduleEntry[] {
+  if (!existing.length) throw new Error('An active DJ schedule is required before appending tracks.');
+  if (!tracks.length) return [];
+  if (existing.length + tracks.length > MAX_QUEUE_TRACKS) throw new Error('A live DJ queue cannot exceed eight tracks.');
+  if (!Number.isFinite(requestedOverlapSeconds) || requestedOverlapSeconds < 0 || requestedOverlapSeconds > MAX_OVERLAP_SECONDS) {
+    throw new Error('Crossfade duration must be between zero and twelve seconds.');
+  }
+  const ids = new Set(existing.map((entry) => entry.trackId));
+  let previous = existing[existing.length - 1];
+  return tracks.map((track) => {
+    if (!track.id || ids.has(track.id)) throw new Error('Appended DJ tracks must have unique IDs.');
+    if (!Number.isFinite(track.durationSeconds) || track.durationSeconds <= 0 || track.durationSeconds > MAX_TRACK_SECONDS) {
+      throw new Error('Each appended DJ track must be no longer than five minutes.');
+    }
+    if (!Number.isFinite(track.gain) || track.gain <= 0 || track.gain > 16) throw new Error('Invalid playback gain.');
+    const overlapSeconds = Math.min(requestedOverlapSeconds, previous.durationSeconds * 0.25, track.durationSeconds * 0.25);
+    const entry = {
+      trackId: track.id,
+      startOffsetSeconds: previous.startOffsetSeconds + previous.durationSeconds - overlapSeconds,
+      durationSeconds: track.durationSeconds,
+      overlapSeconds,
+      gain: track.gain,
+    };
+    ids.add(track.id);
+    previous = entry;
+    return entry;
+  });
+}
+
 type PlaybackCallback = (snapshot: LocalDjPlaybackSnapshot) => void;
 
 export class LocalDjPlaybackEngine {
@@ -93,7 +128,11 @@ export class LocalDjPlaybackEngine {
   private baseTime = 0;
   private schedule: LocalDjScheduleEntry[] = [];
   private tracks: LocalDjTrack[] = [];
+  private decodedSampleCount = 0;
+  private decodedSampleCounts: number[] = [];
+  private appendInProgress = false;
   private callback: PlaybackCallback;
+  private listeners = new Set<PlaybackCallback>();
   private snapshot: LocalDjPlaybackSnapshot = {
     status: 'idle', currentTrackId: null, currentTrackTitle: null,
     positionSeconds: 0, durationSeconds: 0, trackIndex: 0, trackCount: 0, message: 'Ready to play local library tracks.',
@@ -106,6 +145,7 @@ export class LocalDjPlaybackEngine {
   private emit(next: Partial<LocalDjPlaybackSnapshot>) {
     this.snapshot = { ...this.snapshot, ...next };
     this.callback(this.snapshot);
+    for (const listener of this.listeners) listener(this.snapshot);
   }
 
   async start(tracks: readonly LocalDjTrack[], overlapSeconds = 5, matchLevels = true): Promise<void> {
@@ -137,6 +177,8 @@ export class LocalDjPlaybackEngine {
         return calculatePlaybackRmsGain(Array.from({ length: buffer.numberOfChannels }, (_, channel) => buffer.getChannelData(channel)));
       });
       const schedule = buildLocalDjSchedule(decoded.map((buffer, index) => ({ id: tracks[index].id, durationSeconds: buffer.duration, gain: gains[index] })), overlapSeconds);
+      this.decodedSampleCount = totalSamples;
+      this.decodedSampleCounts = decoded.map((buffer) => buffer.length * buffer.numberOfChannels);
       const baseTime = context.currentTime + 0.15;
       const masterGain = context.createGain();
       masterGain.gain.setValueAtTime(1, baseTime);
@@ -186,16 +228,157 @@ export class LocalDjPlaybackEngine {
       };
       context.addEventListener('statechange', this.contextStateHandler);
       this.timer = setInterval(() => this.updatePosition(baseTime), 250);
-      this.sources[this.sources.length - 1]?.addEventListener('ended', () => {
-        if (this.snapshot.status === 'playing' && !this.intentionalPause && this.context === context) {
-          this.emit({ status: 'ended', currentTrackId: null, currentTrackTitle: null, positionSeconds: endTime, message: 'DJ queue finished.' });
-          void this.releaseEndedPlayback(context);
-        }
-      }, { once: true });
+      for (const source of this.sources) this.attachSourceCleanupHandler(source, context);
+      this.attachFinalSourceHandler(this.sources[this.sources.length - 1], context);
     } catch (error) {
       await this.stop();
       this.emit({ status: 'error', message: error instanceof Error ? error.message : 'Could not start local DJ playback.' });
       throw error;
+    }
+  }
+
+
+
+  private attachSourceCleanupHandler(source: AudioBufferSourceNode, context: AudioContext): void {
+    source.addEventListener('ended', () => {
+      if (this.context !== context) return;
+      const index = this.sources.indexOf(source);
+      // The final source owns session completion; older sources are pruned
+      // once their crossfade has completed to keep the rolling queue bounded.
+      if (index < 0 || index === this.sources.length - 1) return;
+      this.sources.splice(index, 1);
+      try { source.disconnect(); } catch { /* already disconnected */ }
+      const gain = this.gains[index];
+      if (gain) {
+        try { gain.disconnect(); } catch { /* already disconnected */ }
+        this.gains.splice(index, 1);
+      }
+      this.schedule.splice(index, 1);
+      this.tracks.splice(index, 1);
+      const releasedSamples = this.decodedSampleCounts.splice(index, 1)[0] ?? 0;
+      this.decodedSampleCount = Math.max(0, this.decodedSampleCount - releasedSamples);
+      this.emit({ trackCount: this.tracks.length });
+    }, { once: true });
+  }
+
+  private attachFinalSourceHandler(source: AudioBufferSourceNode, context: AudioContext): void {
+    source.addEventListener('ended', () => {
+      if (this.sources[this.sources.length - 1] !== source) return;
+      if (this.snapshot.status === 'playing' && !this.intentionalPause && this.context === context) {
+        const endTime = this.schedule[this.schedule.length - 1].startOffsetSeconds + this.schedule[this.schedule.length - 1].durationSeconds;
+        this.emit({ status: 'ended', currentTrackId: null, currentTrackTitle: null, positionSeconds: endTime, message: 'DJ queue finished.' });
+        void this.releaseEndedPlayback(context);
+      }
+    }, { once: true });
+  }
+
+  /**
+   * Decode and schedule another batch before the current final track reaches
+   * its crossfade window. This extends the same AudioContext without restarting
+   * playback. The mobile-safe session cap remains eight decoded tracks.
+   */
+  async appendTracks(tracks: readonly LocalDjTrack[], overlapSeconds = 5, matchLevels = true): Promise<void> {
+    const context = this.context;
+    if (!context || !['playing', 'paused'].includes(this.snapshot.status)) {
+      throw new Error('Start a local DJ session before appending tracks.');
+    }
+    if (this.appendInProgress) throw new Error('A DJ queue append is already being prepared.');
+    if (!tracks.length) return;
+    if (this.tracks.length + tracks.length > MAX_QUEUE_TRACKS) {
+      throw new Error('A live DJ queue cannot exceed eight tracks. Append a smaller batch.');
+    }
+    const existingIds = new Set(this.tracks.map((track) => track.id));
+    if (tracks.some((track) => !track.id || existingIds.has(track.id)) ||
+        new Set(tracks.map((track) => track.id)).size !== tracks.length) {
+      throw new Error('Appended DJ tracks must have unique IDs and cannot repeat the current queue.');
+    }
+    if (!Number.isFinite(overlapSeconds) || overlapSeconds < 0 || overlapSeconds > MAX_OVERLAP_SECONDS) {
+      throw new Error('Crossfade duration must be between zero and twelve seconds.');
+    }
+    this.appendInProgress = true;
+    try {
+      const decoded: AudioBuffer[] = [];
+      let addedSamples = 0;
+      for (const track of tracks) {
+        if (!(track.audioBlob instanceof Blob) || track.audioBlob.size === 0 ||
+            track.audioBlob.size > MAX_SOURCE_BYTES || !track.audioBlob.type.startsWith('audio/')) {
+          throw new Error(`“${track.title}” is not a supported audio file or exceeds 25 MiB.`);
+        }
+        const buffer = await context.decodeAudioData(await track.audioBlob.arrayBuffer());
+        if (buffer.numberOfChannels < 1 || buffer.numberOfChannels > 2 || buffer.duration <= 0 ||
+            buffer.duration > MAX_TRACK_SECONDS || buffer.sampleRate < 8000 || buffer.sampleRate > 192000) {
+          throw new Error(`“${track.title}” exceeds the supported mobile playback format or five-minute limit.`);
+        }
+        addedSamples += buffer.length * buffer.numberOfChannels;
+        if (this.decodedSampleCount + addedSamples > MAX_TOTAL_CHANNEL_SAMPLES) {
+          throw new Error('Appending these tracks would exceed the mobile-safe decoded audio memory budget.');
+        }
+        decoded.push(buffer);
+      }
+      if (this.context !== context || !['playing', 'paused'].includes(this.snapshot.status)) {
+        throw new Error('The DJ session changed while the new tracks were decoding. Start a fresh append.');
+      }
+      const gains = decoded.map((buffer) => matchLevels
+        ? calculatePlaybackRmsGain(Array.from({ length: buffer.numberOfChannels }, (_, channel) => buffer.getChannelData(channel)))
+        : 1);
+      const appendedSchedule = buildLocalDjAppendSchedule(
+        this.schedule,
+        decoded.map((buffer, index) => ({ id: tracks[index].id, durationSeconds: buffer.duration, gain: gains[index] })),
+        overlapSeconds,
+      );
+      const lastEntry = this.schedule[this.schedule.length - 1];
+      const firstStartTime = this.baseTime + appendedSchedule[0].startOffsetSeconds;
+      if (firstStartTime < context.currentTime + 0.05) {
+        throw new Error('Queue append arrived too late for a safe crossfade. Request the next batch earlier.');
+      }
+      if (!this.masterGain || this.sources.length === 0) throw new Error('The DJ audio graph is not ready to accept tracks.');
+      let outgoingGain = this.gains[this.gains.length - 1];
+      decoded.forEach((buffer, index) => {
+        const entry = appendedSchedule[index];
+        const source = context.createBufferSource();
+        const gainNode = context.createGain();
+        source.buffer = buffer;
+        source.connect(gainNode);
+        gainNode.connect(this.masterGain!);
+        const start = this.baseTime + entry.startOffsetSeconds;
+        gainNode.gain.setValueAtTime(entry.overlapSeconds > 0 ? 0 : entry.gain, start);
+        if (entry.overlapSeconds > 0) {
+          const fadeIn = new Float32Array(64);
+          const fadeOut = new Float32Array(64);
+          const outgoingTrackGain = index === 0 ? lastEntry.gain : appendedSchedule[index - 1].gain;
+          for (let point = 0; point < 64; point += 1) {
+            const progress = point / 63;
+            fadeIn[point] = Math.sin(progress * Math.PI * 0.5) * entry.gain;
+            fadeOut[point] = Math.cos(progress * Math.PI * 0.5) * outgoingTrackGain;
+          }
+          // The first appended track fades against the previous queue tail.
+          const previousGain = index === 0 ? this.gains[this.gains.length - 1] : outgoingGain;
+          previousGain.gain.setValueCurveAtTime(fadeOut, start, entry.overlapSeconds);
+          gainNode.gain.setValueCurveAtTime(fadeIn, start, entry.overlapSeconds);
+          this.masterGain!.gain.setValueAtTime(EQUAL_POWER_OVERLAP_HEADROOM, start);
+          this.masterGain!.gain.setValueAtTime(EQUAL_POWER_OVERLAP_HEADROOM, start + entry.overlapSeconds);
+          this.masterGain!.gain.linearRampToValueAtTime(1, start + entry.overlapSeconds + 0.01);
+        }
+        source.start(start);
+        this.sources.push(source);
+        this.gains.push(gainNode);
+        this.tracks.push(tracks[index]);
+        this.decodedSampleCounts.push(buffer.length * buffer.numberOfChannels);
+        this.attachSourceCleanupHandler(source, context);
+        outgoingGain = gainNode;
+      });
+      this.schedule.push(...appendedSchedule);
+      this.decodedSampleCount += addedSamples;
+      const end = this.schedule[this.schedule.length - 1];
+      const durationSeconds = end.startOffsetSeconds + end.durationSeconds;
+      this.emit({
+        durationSeconds,
+        trackCount: this.tracks.length,
+        message: 'New tracks scheduled into the active DJ session.',
+      });
+      this.attachFinalSourceHandler(this.sources[this.sources.length - 1], context);
+    } finally {
+      this.appendInProgress = false;
     }
   }
 
@@ -218,6 +401,8 @@ export class LocalDjPlaybackEngine {
     this.context = null;
     this.schedule = [];
     this.tracks = [];
+    this.decodedSampleCounts = [];
+    this.decodedSampleCount = 0;
     if (context.state !== 'closed') await context.close().catch(() => undefined);
   }
 
@@ -274,6 +459,8 @@ export class LocalDjPlaybackEngine {
     this.outputGain = null;
     this.schedule = [];
     this.tracks = [];
+    this.decodedSampleCounts = [];
+    this.decodedSampleCount = 0;
     const context = this.context;
     if (context && this.contextStateHandler) context.removeEventListener('statechange', this.contextStateHandler);
     this.contextStateHandler = null;
@@ -289,4 +476,14 @@ export class LocalDjPlaybackEngine {
   }
 
   getSnapshot(): LocalDjPlaybackSnapshot { return this.snapshot; }
+
+  /** Subscribe to playback snapshots; returns an idempotent unsubscribe function. */
+  subscribe(listener: PlaybackCallback): () => void {
+    this.listeners.add(listener);
+    listener(this.snapshot);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  /** IDs in the currently decoded rolling queue, in playback order. */
+  getQueuedTrackIds(): string[] { return this.tracks.map((track) => track.id); }
 }
