@@ -11,7 +11,7 @@ function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?
     queueId: 'queue-0001', stationId: 'wave', assetId: 'asset-0001', ownerId: 'owner-0001',
     idempotencyKey: 'idempotency-0001', status: 'playing', attempts: 1,
     createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
-    leaseExpiresAt: new Date(Date.now() + 480_000).toISOString(),
+    leaseExpiresAt: new Date(Date.now() + 480_000).toISOString(), leaseToken: '11111111-1111-4111-8111-111111111111',
   };
   const asset: BroadcastMasterAsset = {
     assetId: 'asset-0001', ownerId: 'owner-0001', stationId: 'wave', trackId: 'track-0001',
@@ -27,8 +27,8 @@ function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?
     } as never,
     queue: {
       claimNext: async () => options.wrongQueueStation ? { ...claimed, stationId: 'other-station' } : claimed,
-      complete: async () => { calls.complete += 1; if (options.completeThrows) throw new Error('queue completion write failed'); },
-      fail: async () => { calls.fail += 1; if (options.failThrows) throw new Error('disk unavailable'); },
+      complete: async (_stationId: string, _queueId: string, _leaseToken: string) => { calls.complete += 1; if (options.completeThrows) throw new Error('queue completion write failed'); },
+      fail: async (_stationId: string, _queueId: string, _leaseToken: string, _maxAttempts?: number) => { calls.fail += 1; if (options.failThrows) throw new Error('disk unavailable'); },
     } as never,
     pipeline: {
       enqueueMusicPcm: () => {
