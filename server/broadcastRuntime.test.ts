@@ -265,3 +265,50 @@ test('real FFmpeg decode carries a durable approved master through worker to liv
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+
+test('health endpoint reports durable uploaded-track playback only when its service is injected', async () => {
+  const previousVercel = process.env.VERCEL;
+  const previousNodeEnv = process.env.NODE_ENV;
+  process.env.VERCEL = '1';
+  process.env.NODE_ENV = 'production';
+
+  try {
+    const { createApp } = await import('../server.ts');
+
+    const readHealth = async (broadcastPlayback?: { start: () => Promise<void>; stopAndWait: (timeoutMs?: number) => Promise<boolean> }) => {
+      const app = await createApp({ withWebSocket: false, broadcastPlayback });
+      const server = createServer(app);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      assert.ok(address && typeof address !== 'string');
+      try {
+        const response = await fetch(`http://127.0.0.1:${address.port}/api/health`);
+        assert.equal(response.status, 200);
+        return await response.json() as {
+          durableBroadcastPlayback: boolean;
+          broadcastPlaybackMode: string;
+        };
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    };
+
+    const unconfigured = await readHealth();
+    assert.equal(unconfigured.durableBroadcastPlayback, false);
+    assert.equal(unconfigured.broadcastPlaybackMode, 'not-configured');
+
+    const configured = await readHealth({
+      start: async () => undefined,
+      stopAndWait: async () => true,
+    });
+    assert.equal(configured.durableBroadcastPlayback, true);
+    assert.equal(configured.broadcastPlaybackMode, 'enabled');
+  } finally {
+    if (previousVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previousVercel;
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+  }
+});
