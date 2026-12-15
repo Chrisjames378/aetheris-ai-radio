@@ -4,7 +4,7 @@ import { BroadcastPlaybackWorker } from './broadcastPlaybackWorker.ts';
 import type { DurableBroadcastQueueRecord } from './broadcastDurableAdapters.ts';
 import type { BroadcastMasterAsset } from './broadcastLibraryIngest.ts';
 
-function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?: boolean; clearThrows?: boolean; failThrows?: boolean; completeThrows?: boolean; wrongQueueStation?: boolean; invalidPcm?: boolean; pcmBytes?: number; missingLease?: boolean; malformedLease?: boolean; expiredLease?: boolean; expireDuringDrain?: boolean } = {}) {
+function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?: boolean; clearThrows?: boolean; failThrows?: boolean; completeThrows?: boolean; wrongQueueStation?: boolean; invalidPcm?: boolean; pcmBytes?: number; missingLease?: boolean; malformedLease?: boolean; expiredLease?: boolean; expireDuringDrain?: boolean; expireDuringDecode?: boolean } = {}) {
   let idle = true;
   let clock = Date.now();
   const leaseExpiry = options.expiredLease ? 0 : clock + 480_000;
@@ -41,7 +41,7 @@ function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?
       isMusicQueueIdle: () => options.neverDrains ? false : idle,
       clearMusicQueue: () => { calls.cleared += 1; if (options.clearThrows) throw new Error('mixer cleanup fault'); idle = true; },
     },
-    decode: async () => { calls.decoded += 1; return options.invalidPcm ? Buffer.alloc(options.pcmBytes ?? 3) : Buffer.from([0, 0, 0, 0]); },
+    decode: async () => { calls.decoded += 1; if (options.expireDuringDecode) clock = leaseExpiry + 1; return options.invalidPcm ? Buffer.alloc(options.pcmBytes ?? 3) : Buffer.from([0, 0, 0, 0]); },
     wait: async () => { if (options.expireDuringDrain) clock = leaseExpiry + 1; else clock += 1_000; idle = !options.neverDrains; },
     now: () => clock,
     playbackTimeoutMs: options.neverDrains ? 1_000 : 360_000,
@@ -202,6 +202,18 @@ test('playback worker clears queued audio and refuses completion when its lease 
   assert.equal(f.calls.decoded, 1);
   assert.equal(f.calls.enqueued, 1);
   assert.equal(f.calls.cleared, 1);
+  assert.equal(f.calls.complete, 0);
+  assert.equal(f.calls.fail, 1);
+});
+
+
+test('playback worker does not hand decoded audio to the mixer after its lease expires during decoding', async () => {
+  const f = fixture({ expireDuringDecode: true });
+  const result = await f.worker.runOnce('wave');
+  assert.equal(result.status, 'failed');
+  if (result.status === 'failed') assert.match(result.reason, /ownership lease expired before the audio handoff completed/);
+  assert.equal(f.calls.decoded, 1);
+  assert.equal(f.calls.enqueued, 0);
   assert.equal(f.calls.complete, 0);
   assert.equal(f.calls.fail, 1);
 });
