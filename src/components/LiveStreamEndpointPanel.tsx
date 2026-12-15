@@ -147,6 +147,15 @@ export function LiveStreamEndpointPanel({
       // Keep direct playback available when an analyser context is not supported.
       if (!AudioCtx) return null;
       const ctx = new AudioCtx();
+      // Resume before creating MediaElementAudioSourceNode. Once that node is
+      // created, the element is permanently routed through Web Audio and a
+      // suspended context can mute otherwise-working native HTML audio.
+      try {
+        if (ctx.state === 'suspended') await ctx.resume();
+      } catch {
+        await ctx.close().catch(() => {});
+        return null;
+      }
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
       analyser.smoothingTimeConstant = 0.78;
