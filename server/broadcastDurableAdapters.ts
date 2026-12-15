@@ -38,7 +38,7 @@ function validateQueueRecords(value: unknown, stationId: string): DurableBroadca
       || typeof record.updatedAt !== 'string' || !Number.isFinite(Date.parse(record.updatedAt))
       || (record.leaseExpiresAt !== undefined && record.leaseExpiresAt !== null
         && (typeof record.leaseExpiresAt !== 'string' || !Number.isFinite(Date.parse(record.leaseExpiresAt))))
-      || (record.leaseToken !== undefined && record.leaseToken !== null && (typeof record.leaseToken !== 'string' || !/^[a-f0-9-]{36}$/i.test(record.leaseToken)))
+      || (record.leaseToken !== undefined && record.leaseToken !== null && (typeof record.leaseToken !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(record.leaseToken)))
       ) {
       throw new Error('Station queue record failed validation; refusing to mutate queue state.');
     }
