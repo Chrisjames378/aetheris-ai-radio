@@ -2199,6 +2199,11 @@ export async function createApp(options: { withWebSocket?: boolean; broadcastUpl
       ok: true,
       deploymentMode: 'persistent-radio-backend',
       persistentAudio: true,
+      // The live synthesiser stream and durable uploaded-asset playback are
+      // separate capabilities. Report the latter only when its lifecycle
+      // service has actually been injected into this server instance.
+      durableBroadcastPlayback: Boolean(options.broadcastPlayback),
+      broadcastPlaybackMode: options.broadcastPlayback ? 'enabled' : 'not-configured',
       websocketBroadcast: withWebSocket,
       aiProviderRouting: 'task-routed-gemini',
       serverTimeMs,
