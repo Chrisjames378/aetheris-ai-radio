@@ -309,7 +309,7 @@ export class FileBroadcastStationQueue implements BroadcastStationQueue {
       const nowMs = Date.now();
       const now = new Date(nowMs).toISOString();
       for (const record of records) {
-        if (record.status === 'playing' && record.leaseExpiresAt && Date.parse(record.leaseExpiresAt) <= nowMs) {
+        if (record.status === 'playing' && (!record.leaseExpiresAt || Date.parse(record.leaseExpiresAt) <= nowMs)) {
           record.status = record.attempts >= maxAttempts ? 'failed' : 'queued';
           record.leaseExpiresAt = null;
           record.leaseToken = null;
@@ -339,7 +339,7 @@ export class FileBroadcastStationQueue implements BroadcastStationQueue {
     await withFileLock(`${file}.lock`, async () => {
       const records = await this.readRecords(file);
       const record = records.find((item) => item.queueId === queueId);
-      if (!record || record.status !== 'playing' || !leaseToken || record.leaseToken !== leaseToken) throw new Error('Queue lease is no longer owned by this worker; failure rejected.');
+      if (!record || record.status !== 'playing' || !leaseToken || record.leaseToken !== leaseToken || !record.leaseExpiresAt || Date.parse(record.leaseExpiresAt) <= Date.now()) throw new Error('Queue lease is no longer owned by this worker; failure rejected.');
       record.status = record.attempts >= maxAttempts ? 'failed' : 'queued';
       record.leaseExpiresAt = null;
       record.leaseToken = null;
@@ -352,7 +352,7 @@ export class FileBroadcastStationQueue implements BroadcastStationQueue {
     await withFileLock(`${file}.lock`, async () => {
       const records = await this.readRecords(file);
       const record = records.find((item) => item.queueId === queueId);
-      if (!record || record.status !== 'playing' || !leaseToken || record.leaseToken !== leaseToken) throw new Error('Queue lease is no longer owned by this worker; completion rejected.');
+      if (!record || record.status !== 'playing' || !leaseToken || record.leaseToken !== leaseToken || !record.leaseExpiresAt || Date.parse(record.leaseExpiresAt) <= Date.now()) throw new Error('Queue lease is no longer owned by this worker; completion rejected.');
       record.status = status;
       record.leaseExpiresAt = null;
       record.leaseToken = null;
