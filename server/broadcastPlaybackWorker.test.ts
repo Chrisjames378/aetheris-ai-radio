@@ -4,14 +4,14 @@ import { BroadcastPlaybackWorker } from './broadcastPlaybackWorker.ts';
 import type { DurableBroadcastQueueRecord } from './broadcastDurableAdapters.ts';
 import type { BroadcastMasterAsset } from './broadcastLibraryIngest.ts';
 
-function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?: boolean; clearThrows?: boolean; failThrows?: boolean; completeThrows?: boolean; wrongQueueStation?: boolean; invalidPcm?: boolean; pcmBytes?: number; missingLease?: boolean; malformedLease?: boolean } = {}) {
+function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?: boolean; clearThrows?: boolean; failThrows?: boolean; completeThrows?: boolean; wrongQueueStation?: boolean; invalidPcm?: boolean; pcmBytes?: number; missingLease?: boolean; malformedLease?: boolean; expiredLease?: boolean } = {}) {
   let idle = true;
   let clock = 0;
   const claimed: DurableBroadcastQueueRecord = {
     queueId: 'queue-0001', stationId: 'wave', assetId: 'asset-0001', ownerId: 'owner-0001',
     idempotencyKey: 'idempotency-0001', status: 'playing', attempts: 1,
     createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
-    leaseExpiresAt: new Date(Date.now() + 480_000).toISOString(), leaseToken: options.missingLease ? undefined : options.malformedLease ? 'zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz' : '11111111-1111-4111-8111-111111111111',
+    leaseExpiresAt: options.expiredLease ? new Date(0).toISOString() : new Date(Date.now() + 480_000).toISOString(), leaseToken: options.missingLease ? undefined : options.malformedLease ? 'zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz' : '11111111-1111-4111-8111-111111111111',
   };
   const asset: BroadcastMasterAsset = {
     assetId: 'asset-0001', ownerId: 'owner-0001', stationId: 'wave', trackId: 'track-0001',
@@ -171,6 +171,18 @@ test('playback worker refuses a claim without a valid ownership lease before dec
 
 test('playback worker rejects a malformed lease token before decoding', async () => {
   const f = fixture({ malformedLease: true });
+  const result = await f.worker.runOnce('wave');
+  assert.equal(result.status, 'failed');
+  if (result.status === 'failed') assert.match(result.reason, /claim has no valid, unexpired ownership lease/);
+  assert.equal(f.calls.decoded, 0);
+  assert.equal(f.calls.enqueued, 0);
+  assert.equal(f.calls.complete, 0);
+  assert.equal(f.calls.fail, 0);
+});
+
+
+test('playback worker rejects an expired lease before reading or decoding the asset', async () => {
+  const f = fixture({ expiredLease: true });
   const result = await f.worker.runOnce('wave');
   assert.equal(result.status, 'failed');
   if (result.status === 'failed') assert.match(result.reason, /claim has no valid, unexpired ownership lease/);
