@@ -50,7 +50,7 @@ export class BroadcastPlaybackWorker {
     const claimed = await this.deps.queue.claimNext(stationId, 8 * 60_000, 3);
     if (!claimed) return { status: 'idle' };
     let audioQueued = false;
-    const leaseIsValid = typeof claimed.leaseToken === 'string' && /^[a-f0-9-]{36}$/i.test(claimed.leaseToken)
+    const leaseIsValid = typeof claimed.leaseToken === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(claimed.leaseToken)
       && typeof claimed.leaseExpiresAt === 'string' && Number.isFinite(Date.parse(claimed.leaseExpiresAt))
       && Date.parse(claimed.leaseExpiresAt) > this.now();
     try {
