@@ -68,9 +68,9 @@ test('queue claims are exclusive, leased and complete exactly once', async () =>
     assert.equal(claimed.length, 1);
     assert.equal(claimed[0]?.status, 'playing');
     assert.equal(claimed[0]?.attempts, 1);
-    await queue.complete(item.stationId, claimed[0]!.queueId);
+    await queue.complete(item.stationId, claimed[0]!.queueId, claimed[0]!.leaseToken!);
     assert.equal((await queue.list(item.stationId))[0].status, 'completed');
-    await assert.rejects(() => queue.complete(item.stationId, claimed[0]!.queueId));
+    await assert.rejects(() => queue.complete(item.stationId, claimed[0]!.queueId, claimed[0]!.leaseToken!));
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -84,7 +84,7 @@ test('failed playback is retried with bounded attempts then dead-lettered', asyn
     for (let attempt = 1; attempt <= 3; attempt++) {
       const claimed = await queue.claimNext(item.stationId);
       assert.equal(claimed?.attempts, attempt);
-      await queue.fail(item.stationId, claimed!.queueId, 3);
+      await queue.fail(item.stationId, claimed!.queueId, claimed!.leaseToken!, 3);
     }
     assert.equal((await queue.list(item.stationId))[0].status, 'failed');
     assert.equal(await queue.claimNext(item.stationId), null);
@@ -106,6 +106,7 @@ test('expired playback leases are recovered after a worker crash', async () => {
     const recovered = await queue.claimNext(item.stationId);
     assert.equal(recovered?.queueId, first?.queueId);
     assert.equal(recovered?.attempts, 2);
+    assert.notEqual(recovered?.leaseToken, first?.leaseToken);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -228,5 +229,30 @@ test('queue recovers a sufficiently old malformed lock left by a crashed writer'
     await queue.enqueue(item.stationId, item, item.idempotencyKey);
     assert.equal((await queue.list(item.stationId)).length, 1);
     await assert.rejects(() => readFile(lockPath, 'utf8'), { code: 'ENOENT' });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+
+test('expired lease fencing prevents an old worker completing or failing a reclaimed item', async () => {
+  const root = await fixture();
+  try {
+    const queue = new FileBroadcastStationQueue(root);
+    await queue.initialize();
+    const item = asset(new Uint8Array([4, 2, 9]));
+    await queue.enqueue(item.stationId, item, item.idempotencyKey);
+    const first = await queue.claimNext(item.stationId);
+    assert.ok(first?.leaseToken);
+    const file = path.join(root, 'queues', `${item.stationId}.json`);
+    const records = JSON.parse(await readFile(file, 'utf8')) as Array<{ leaseExpiresAt: string }>;
+    records[0].leaseExpiresAt = new Date(0).toISOString();
+    await writeFile(file, JSON.stringify(records));
+    const second = await queue.claimNext(item.stationId);
+    assert.ok(second?.leaseToken);
+    assert.notEqual(second?.leaseToken, first?.leaseToken);
+    await assert.rejects(() => queue.complete(item.stationId, first!.queueId, first!.leaseToken!), /lease is no longer owned/);
+    await assert.rejects(() => queue.fail(item.stationId, first!.queueId, first!.leaseToken!, 3), /lease is no longer owned/);
+    assert.equal((await queue.list(item.stationId))[0].status, 'playing');
+    await queue.complete(item.stationId, second!.queueId, second!.leaseToken!);
+    assert.equal((await queue.list(item.stationId))[0].status, 'completed');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
