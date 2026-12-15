@@ -11,7 +11,7 @@ function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?
     queueId: 'queue-0001', stationId: 'wave', assetId: 'asset-0001', ownerId: 'owner-0001',
     idempotencyKey: 'idempotency-0001', status: 'playing', attempts: 1,
     createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
-    leaseExpiresAt: options.expiredLease ? new Date(0).toISOString() : new Date(Date.now() + 480_000).toISOString(), leaseToken: options.missingLease ? undefined : options.malformedLease ? 'zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz' : '11111111-1111-4111-8111-111111111111',
+    leaseExpiresAt: new Date(leaseExpiry).toISOString(), leaseToken: options.missingLease ? undefined : options.malformedLease ? 'zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz' : '11111111-1111-4111-8111-111111111111',
   };
   const asset: BroadcastMasterAsset = {
     assetId: 'asset-0001', ownerId: 'owner-0001', stationId: 'wave', trackId: 'track-0001',
@@ -41,7 +41,7 @@ function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?
       clearMusicQueue: () => { calls.cleared += 1; if (options.clearThrows) throw new Error('mixer cleanup fault'); idle = true; },
     },
     decode: async () => { calls.decoded += 1; return options.invalidPcm ? Buffer.alloc(options.pcmBytes ?? 3) : Buffer.from([0, 0, 0, 0]); },
-    wait: async () => { idle = true; clock += 1_000; },
+    wait: async () => { if (options.expireDuringDrain) clock = leaseExpiry + 1; else clock += 1_000; idle = !options.neverDrains; },
     now: () => clock,
     playbackTimeoutMs: options.neverDrains ? 1_000 : 360_000,
   });
@@ -190,4 +190,17 @@ test('playback worker rejects an expired lease before reading or decoding the as
   assert.equal(f.calls.enqueued, 0);
   assert.equal(f.calls.complete, 0);
   assert.equal(f.calls.fail, 0);
+});
+
+
+test('playback worker clears queued audio and refuses completion when its lease expires during playback', async () => {
+  const f = fixture({ neverDrains: true, expireDuringDrain: true });
+  const result = await f.worker.runOnce('wave');
+  assert.equal(result.status, 'failed');
+  if (result.status === 'failed') assert.match(result.reason, /ownership lease expired before the audio handoff completed/);
+  assert.equal(f.calls.decoded, 1);
+  assert.equal(f.calls.enqueued, 1);
+  assert.equal(f.calls.cleared, 1);
+  assert.equal(f.calls.complete, 0);
+  assert.equal(f.calls.fail, 1);
 });
