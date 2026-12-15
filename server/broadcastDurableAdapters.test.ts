@@ -126,6 +126,10 @@ test('durable queue fails closed on malformed or cross-station persisted records
     await assert.rejects(() => queue.enqueue('station_01', asset(new Uint8Array([7, 7])), 'key_02'), /failed validation/);
     assert.deepEqual(JSON.parse(await readFile(queueFile, 'utf8')), malformed);
 
+    const invalidLeaseToken = [{ ...malformed[0], queueId: 'queue_01', leaseToken: 'zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz' }];
+    await writeFile(queueFile, JSON.stringify(invalidLeaseToken));
+    await assert.rejects(() => queue.list('station_01'), /failed validation/);
+
     const crossStation = [{ ...malformed[0], queueId: 'queue_01', stationId: 'station_02' }];
     await writeFile(queueFile, JSON.stringify(crossStation));
     await assert.rejects(() => queue.list('station_01'), /failed validation/);
