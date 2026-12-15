@@ -55,7 +55,10 @@ export class BroadcastPlaybackWorker {
     const leaseIsValid = typeof claimed.leaseToken === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(claimed.leaseToken)
       && Number.isFinite(leaseExpiresAt) && leaseExpiresAt > this.now();
     const assertLeaseActive = () => {
-      if (!leaseIsValid || this.now() >= leaseExpiresAt) {
+      if (!leaseIsValid) {
+        throw new Error('Playback claim has no valid, unexpired ownership lease.');
+      }
+      if (this.now() >= leaseExpiresAt) {
         throw new Error('Playback claim ownership lease expired before the audio handoff completed.');
       }
     };
