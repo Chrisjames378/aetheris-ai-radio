@@ -4,9 +4,10 @@ import { BroadcastPlaybackWorker } from './broadcastPlaybackWorker.ts';
 import type { DurableBroadcastQueueRecord } from './broadcastDurableAdapters.ts';
 import type { BroadcastMasterAsset } from './broadcastLibraryIngest.ts';
 
-function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?: boolean; clearThrows?: boolean; failThrows?: boolean; completeThrows?: boolean; wrongQueueStation?: boolean; invalidPcm?: boolean; pcmBytes?: number; missingLease?: boolean; malformedLease?: boolean; expiredLease?: boolean } = {}) {
+function fixture(options: { missing?: boolean; rejectPcm?: boolean; neverDrains?: boolean; clearThrows?: boolean; failThrows?: boolean; completeThrows?: boolean; wrongQueueStation?: boolean; invalidPcm?: boolean; pcmBytes?: number; missingLease?: boolean; malformedLease?: boolean; expiredLease?: boolean; expireDuringDrain?: boolean } = {}) {
   let idle = true;
-  let clock = 0;
+  let clock = Date.now();
+  const leaseExpiry = options.expiredLease ? 0 : clock + 480_000;
   const claimed: DurableBroadcastQueueRecord = {
     queueId: 'queue-0001', stationId: 'wave', assetId: 'asset-0001', ownerId: 'owner-0001',
     idempotencyKey: 'idempotency-0001', status: 'playing', attempts: 1,
